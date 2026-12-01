@@ -22,6 +22,7 @@ from requests.exceptions import ConnectionError
 from taggit.models import Tag
 
 from geniza.annotations.models import Annotation
+from geniza.common.utils import HIGHLIGHT_ENTITIES_SESSION_KEY
 from geniza.common.views import SolrDownError
 from geniza.corpus.admin import (
     DateAfterListFilter,
@@ -30,6 +31,7 @@ from geniza.corpus.admin import (
     DocumentForm,
     DocumentTextBlockInline,
     DocumentTypeAdmin,
+    EntityHighlightingListFilter,
     FragmentAdmin,
     FragmentTextBlockInline,
     HasTranscriptionListFilter,
@@ -691,6 +693,39 @@ class TestFragmentAdmin:
         fragment = document.fragments.first()
         assert fragment.shelfmark in content
         assert str(fragment.last_modified) in content
+
+
+class TestEntityHighlightingListFilter:
+    def test_toggle(self, admin_client, document):
+        url = reverse("admin:corpus_document_changelist")
+        # on by default
+        response = admin_client.get(url)
+        assert response.status_code == 200
+        assertContains(response, "named entity highlighting")
+        assert admin_client.session.get(HIGHLIGHT_ENTITIES_SESSION_KEY, True)
+        # turning off stores the preference in session; documents not filtered
+        response = admin_client.get(url, {"highlight": "off"})
+        assert response.status_code == 200
+        assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is False
+        assert document in response.context["cl"].queryset
+        # preference persists without the parameter
+        admin_client.get(url)
+        assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is False
+        # turn back on
+        admin_client.get(url, {"highlight": "on"})
+        assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is True
+
+    def test_choices(self):
+        request = RequestFactory().get("/")
+        request.user = Mock(is_authenticated=True)
+        request.session = {HIGHLIGHT_ENTITIES_SESSION_KEY: False}
+        list_filter = EntityHighlightingListFilter(request, {}, Document, DocumentAdmin)
+        changelist = Mock(get_query_string=lambda params: params)
+        choices = list(list_filter.choices(changelist))
+        # no "All" option; current setting selected
+        assert [c["display"] for c in choices] == ["On", "Off"]
+        assert [c["selected"] for c in choices] == [False, True]
+        assert list_filter.queryset(request, "qs") == "qs"
 
 
 class TestHasTranscriptionListFilter:

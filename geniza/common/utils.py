@@ -135,3 +135,18 @@ class Timerable:
 
         # return a timer
         return Timer(desc=desc, to_print=to_print, print_func=print_func)
+
+
+#: session key for the logged-in user's named entity highlighting preference
+HIGHLIGHT_ENTITIES_SESSION_KEY = "highlight_named_entities"
+
+
+def highlight_entities_enabled(request):
+    """whether named entity highlighting should be shown for this request:
+    the user must be logged in and not have turned highlighting off
+    (via the document admin list filter); on by default"""
+    user = getattr(request, "user", None)
+    if not (user and user.is_authenticated):
+        return False
+    session = getattr(request, "session", None) or {}
+    return session.get(HIGHLIGHT_ENTITIES_SESSION_KEY, True)
