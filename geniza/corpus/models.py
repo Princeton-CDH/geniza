@@ -649,11 +649,6 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         help_text="Override default shelfmark display, e.g. to indicate a range of shelfmarks.",
     )
     description = models.TextField(blank=True)
-    marked_description = models.TextField(
-        blank=True,
-        null=True,
-        help_text="Description with named entities marked up as XML",
-    )
     ner_tags = models.JSONField(
         blank=True,
         null=True,

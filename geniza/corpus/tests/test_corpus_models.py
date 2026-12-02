@@ -1797,8 +1797,6 @@ class TestDocument:
             description_en=text,
             # should not depend on order
             ner_tags=[place, person],
-            # should be ignored
-            marked_description="<doc><ORG>Other</ORG> text</doc>",
         )
         # entities marked by type; inline html preserved
         marked = (
