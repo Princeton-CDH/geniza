@@ -894,7 +894,7 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         )
 
     #: named entity tags in :attr:`ner_tags` to highlight
-    ENTITY_TAGS = ("PER", "LOC", "ORG", "MISC")
+    ENTITY_TAGS = ("PER", "LOC")
 
     @cached_property
     def marked_description_html(self):

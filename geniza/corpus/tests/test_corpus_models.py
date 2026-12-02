@@ -1832,19 +1832,20 @@ class TestDocument:
         # entity with inline html: marks do not cross html tags
         document = Document(
             description_en="See <em>Book</em>, 1",
-            ner_tags=[{"tag": "MISC", "start": 8, "end": 17}],
+            ner_tags=[{"tag": "LOC", "start": 8, "end": 17}],
         )
         assert document.marked_description_html == (
-            'See <em><mark class="entity-misc">Book</mark></em>, 1'
+            'See <em><mark class="entity-loc">Book</mark></em>, 1'
         )
 
-        # unknown tags and invalid or overlapping offsets are skipped
+        # other tags and invalid or overlapping offsets are skipped
         document = Document(
             description_en=text,
             ner_tags=[
                 person,
-                {"tag": "ORG", "start": 20, "end": 30},
-                {"tag": "DATE", "start": 32, "end": 38},
+                {"tag": "LOC", "start": 20, "end": 30},
+                {"tag": "ORG", "start": 0, "end": 6},
+                {"tag": "MISC", "start": 32, "end": 38},
                 {"tag": "LOC", "start": 40, "end": 400},
             ],
         )
