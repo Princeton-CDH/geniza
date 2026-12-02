@@ -76,9 +76,8 @@ class TestDocumentDetailView:
 
     def test_marked_description(self, document, client, admin_client):
         """should show NER-marked description only to logged-in users"""
-        document.marked_description = (
-            f'<doc id="pgpid_{document.pk}">Letter from <PER>Ḥalfon</PER></doc>'
-        )
+        document.description_en = "Letter from Ḥalfon"
+        document.ner_tags = [{"tag": "PER", "start": 12, "end": 18}]
         document.save()
         url = reverse("corpus:document", args=(document.id,))
         # anonymous: plain description

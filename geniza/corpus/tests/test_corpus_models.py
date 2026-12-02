@@ -1790,33 +1790,77 @@ class TestDocument:
         assert ar_entry["content"] == document.description_ar
 
     def test_marked_description_html(self):
+        text = "Letter from Abū Zikrī Kohen, in Fustat <b>Recto</b>"
+        person = {"tag": "PER", "start": 12, "end": 27}
+        place = {"tag": "LOC", "start": 32, "end": 38}
         document = Document(
-            description="Letter from Abū Zikrī Kohen, in Fustat",
-            marked_description='<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<doc id="pgpid_1">Letter from <PER>Abū Zikrī Kohen</PER>, '
-            "in <LOC>Fustat</LOC> &lt;b&gt;Recto&lt;/b&gt;</doc>",
+            description_en=text,
+            # should not depend on order
+            ner_tags=[place, person],
+            # should be ignored
+            marked_description="<doc><ORG>Other</ORG> text</doc>",
         )
-        # xml declaration and doc wrapper removed; entities marked by type
-        assert document.marked_description_html == (
+        # entities marked by type; inline html preserved
+        marked = (
             'Letter from <mark class="entity-per">Abū Zikrī Kohen</mark>, '
             'in <mark class="entity-loc">Fustat</mark> <b>Recto</b>'
         )
+        assert document.marked_description_html == marked
         # used in place of english description when marked is requested
         assert (
-            document.get_description_translations(marked=True)[0]["content"]
-            == document.marked_description_html
+            document.get_description_translations(marked=True)[0]["content"] == marked
         )
         # plain description used by default
-        assert document.description_translations[0]["content"] == document.description
+        assert document.description_translations[0]["content"] == text
 
-        # empty or unparseable marked description falls back to description
-        for marked in [None, "<doc>broken"]:
-            document = Document(description="plain", marked_description=marked)
+        # always applies to the english description
+        document = Document(
+            description_en=text, description_he="תיאור", ner_tags=[person, place]
+        )
+        with translation_override("he"):
+            assert document.marked_description_html == marked
+
+        # line breaks count toward offsets
+        document = Document(
+            description_en="Letter\r\nFustat",
+            ner_tags=[{"tag": "LOC", "start": 8, "end": 14}],
+        )
+        assert document.marked_description_html == (
+            'Letter\r\n<mark class="entity-loc">Fustat</mark>'
+        )
+
+        # entity with inline html: marks do not cross html tags
+        document = Document(
+            description_en="See <em>Book</em>, 1",
+            ner_tags=[{"tag": "MISC", "start": 8, "end": 17}],
+        )
+        assert document.marked_description_html == (
+            'See <em><mark class="entity-misc">Book</mark></em>, 1'
+        )
+
+        # unknown tags and invalid or overlapping offsets are skipped
+        document = Document(
+            description_en=text,
+            ner_tags=[
+                person,
+                {"tag": "ORG", "start": 20, "end": 30},
+                {"tag": "DATE", "start": 32, "end": 38},
+                {"tag": "LOC", "start": 40, "end": 400},
+            ],
+        )
+        assert document.marked_description_html == text.replace(
+            "Abū Zikrī Kohen", '<mark class="entity-per">Abū Zikrī Kohen</mark>'
+        )
+
+        # no tags or no description
+        for ner_tags in [None, []]:
+            document = Document(description_en="plain", ner_tags=ner_tags)
             assert document.marked_description_html == ""
             assert (
                 document.get_description_translations(marked=True)[0]["content"]
                 == "plain"
             )
+        assert Document(ner_tags=[person]).marked_description_html == ""
 
 
 def test_document_merge_with(document, join):

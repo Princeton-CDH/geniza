@@ -28,7 +28,6 @@ from django.utils.safestring import mark_safe
 from django.utils.translation import get_language
 from django.utils.translation import gettext as _
 from djiffy.models import Manifest
-from lxml import etree
 from modeltranslation.manager import MultilingualQuerySet
 from parasolr.django.indexing import ModelIndexable
 from piffle.image import IIIFImageClient
@@ -655,6 +654,12 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         null=True,
         help_text="Description with named entities marked up as XML",
     )
+    ner_tags = models.JSONField(
+        blank=True,
+        null=True,
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
+    )
     doctype = models.ForeignKey(
         DocumentType,
         blank=True,
@@ -888,34 +893,39 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
             f"{long_name}. {available} {at_pgp} {permalink} (accessed {today})."
         )
 
-    #: named entity tags in :attr:`marked_description` to highlight
+    #: named entity tags in :attr:`ner_tags` to highlight
     ENTITY_TAGS = ("PER", "LOC", "ORG", "MISC")
 
     @cached_property
     def marked_description_html(self):
-        """English description with named entities from
-        :attr:`marked_description`, converted to HTML for display. Entities
-        in :attr:`ENTITY_TAGS` are wrapped in ``<mark class="entity-<tag>">``
-        (e.g. ``entity-per``); any other tags are dropped, keeping their text."""
-        if not self.marked_description:
-            return ""
-        try:
-            # parsing skips the XML declaration; root is the <doc> wrapper
-            root = etree.fromstring(self.marked_description.encode("utf-8"))
-        except etree.XMLSyntaxError:
-            logger.warning("Could not parse marked description for %s", self.pk)
+        """English description with named entities from :attr:`ner_tags`
+        overlaid, as HTML for display. Entities in :attr:`ENTITY_TAGS` are
+        wrapped in ``<mark class="entity-<tag>">`` (e.g. ``entity-per``); other
+        tags, and any with invalid or overlapping offsets, are skipped.
+        Offsets count unicode characters; the end offset is exclusive."""
+        # NOTE: use the English field explicitly; with modeltranslation,
+        # description depends on the active language
+        text = self.description_en
+        if not text or not self.ner_tags:
             return ""
         # text is not escaped, matching how description is rendered
         # (descriptions may contain inline HTML such as <b> and <em>)
-        parts = [root.text or ""]
-        for el in root:
-            if el.tag in self.ENTITY_TAGS:
-                parts.append(
-                    f'<mark class="entity-{el.tag.lower()}">{el.text or ""}</mark>'
-                )
-            else:
-                parts.append(el.text or "")
-            parts.append(el.tail or "")
+        parts = []
+        position = 0
+        for entity in sorted(self.ner_tags, key=lambda e: e["start"]):
+            tag, start, end = entity["tag"], entity["start"], entity["end"]
+            if tag not in self.ENTITY_TAGS or not position <= start < end <= len(text):
+                continue
+            parts.append(text[position:start])
+            # if an entity includes inline HTML tags, only mark the text
+            # around them, so that marks are not improperly nested
+            for segment in re.split(r"(</?[A-Za-z][^<>]*>)", text[start:end]):
+                if not segment.strip() or re.match(r"</?[A-Za-z]", segment):
+                    parts.append(segment)
+                else:
+                    parts.append(f'<mark class="entity-{tag.lower()}">{segment}</mark>')
+            position = end
+        parts.append(text[position:])
         return "".join(parts)
 
     @property
