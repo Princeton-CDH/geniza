@@ -3,7 +3,7 @@ Script to remove named entity tags from documents in a range of PGPIDs
 (inclusive of both the first and last PGPID).
 
 Intended to be run manually from the shell as follows:
-./manage.py remove_ner_tags 444 500
+./manage.py remove_engdocdesc_ner_tags 444 500
 
 Use the same PGPID twice to remove tags from a single document, and
 --dry-run to preview without saving.

@@ -12,7 +12,7 @@ TAGS = [{"tag": "LOC", "start": 10, "end": 16}]
 def remove(*args):
     """run the command and return output"""
     out = StringIO()
-    call_command("remove_ner_tags", *args, stdout=out)
+    call_command("remove_engdocdesc_ner_tags", *args, stdout=out)
     return out.getvalue()
 
 

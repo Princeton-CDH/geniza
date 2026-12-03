@@ -10,7 +10,7 @@ that there are no entities. Rows with invalid tags, or tags beyond the end of
 the current description, are skipped and reported.
 
 Intended to be run manually from the shell as follows:
-./manage.py ingest_ner_tags english_ner_tags.csv
+./manage.py ingest_engdocdesc_ner_tags english_ner_tags.csv
 
 Use --dry-run to preview without saving.
 """

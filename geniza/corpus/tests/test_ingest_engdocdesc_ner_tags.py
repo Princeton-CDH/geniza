@@ -22,7 +22,7 @@ def ingest(tmp_path, rows, *args, header=("PGPID", "db_ner_spans")):
     with open(path, "w", encoding="utf-8", newline="") as csvfile:
         csv.writer(csvfile).writerows([header, *rows])
     out = StringIO()
-    call_command("ingest_ner_tags", str(path), *args, stdout=out)
+    call_command("ingest_engdocdesc_ner_tags", str(path), *args, stdout=out)
     return out.getvalue()
 
 
@@ -89,4 +89,4 @@ def test_invalid_csv(tmp_path):
     with pytest.raises(CommandError, match="Duplicate PGPID"):
         ingest(tmp_path, [(1, "[]"), (1, "[]")])
     with pytest.raises(CommandError, match="not found"):
-        call_command("ingest_ner_tags", str(tmp_path / "missing.csv"))
+        call_command("ingest_engdocdesc_ner_tags", str(tmp_path / "missing.csv"))
