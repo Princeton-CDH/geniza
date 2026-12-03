@@ -1,4 +1,5 @@
 import datetime
+import re
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -1860,6 +1861,56 @@ class TestDocument:
                 == "plain"
             )
         assert Document(ner_tags=[person]).marked_description_html == ""
+
+    @pytest.mark.parametrize(
+        "marked",
+        [
+            # merged, including chains and any whitespace
+            "From [PER:Yosef b. Kulayb], Fustat",
+            "From [PER:Yosef b. Kulayb b. Musa] to [PER:Abū Zikrī]",
+            "From [PER:Yosef b.\r\nKulayb]",
+            "From [PER:Sitt bt. Yosef b. Kulayb], Fustat",
+            # not merged
+            "From [PER:Yosef] and [PER:Kulayb]",
+            "From [PER:Yosef], b. [PER:Kulayb]",
+            "From [PER:Yosef], bt. [PER:Kulayb]",
+            "From [PER:Sitt] Bt. [PER:Kulayb]",
+            "From [PER:Sitt] bt. [LOC:Fustat]",
+            "From [PER:Yosef] ibn [PER:Kulayb]",
+            "From [PER:Yosef] B. [PER:Kulayb]",
+            "From [PER:Yosef] b. [LOC:Fustat]",
+            "From [LOC:Fustat] b. [PER:Yosef]",
+            "From [LOC:Fustat] b. [LOC:Qayrawan]",
+        ],
+    )
+    def test_marked_description_html_patronymic(self, marked):
+        # brackets indicate expected marks; before merging, names within a
+        # mark are tagged separately
+        text, ner_tags, pos = "", [], 0
+        for match in re.finditer(r"\[(PER|LOC):([^]]*)\]", marked):
+            text += marked[pos : match.start()]
+            for part in re.split(r"(\s+bt?\.\s+)", match[2]):
+                if not re.search(r"\bbt?\.", part):
+                    ner_tags.append(
+                        {
+                            "tag": match[1],
+                            "start": len(text),
+                            "end": len(text) + len(part),
+                        }
+                    )
+                text += part
+            pos = match.end()
+        text += marked[pos:]
+        original_tags = [dict(tag) for tag in ner_tags]
+
+        document = Document(description_en=text, ner_tags=ner_tags)
+        assert document.marked_description_html == re.sub(
+            r"\[(PER|LOC):([^]]*)\]",
+            lambda m: f'<mark class="entity-{m[1].lower()}">{m[2]}</mark>',
+            marked,
+        )
+        # stored tags are not changed
+        assert document.ner_tags == original_tags
 
 
 def test_document_merge_with(document, join):

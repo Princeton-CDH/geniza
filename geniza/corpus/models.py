@@ -890,13 +890,42 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
 
     #: named entity tags in :attr:`ner_tags` to highlight
     ENTITY_TAGS = ("PER", "LOC")
+    #: text between two person entities that are parts of one name ("b." for
+    #: ben/ibn or "bt." for bat/bint, e.g. Yosef b. Kulayb)
+    PATRONYMIC_RE = re.compile(r"\s+bt?\.\s*")
+
+    @cached_property
+    def merged_ner_tags(self):
+        """Entities from :attr:`ner_tags` to highlight in the English
+        description, as a list of (tag, start, end) in order. Only includes
+        :attr:`ENTITY_TAGS`, without invalid or overlapping offsets; PER
+        entities separated only by "b." or "bt." are merged into one."""
+        text = self.description_en or ""
+        entities = []
+        position = 0
+        for entity in sorted(self.ner_tags or [], key=lambda e: e["start"]):
+            tag, start, end = entity["tag"], entity["start"], entity["end"]
+            if tag not in self.ENTITY_TAGS or not position <= start < end <= len(text):
+                continue
+            if (
+                entities
+                and tag == entities[-1][0] == "PER"
+                and self.PATRONYMIC_RE.fullmatch(text, position, start)
+            ):
+                # extend the previous entity, including the text between
+                entities[-1] = (tag, entities[-1][1], end)
+            else:
+                entities.append((tag, start, end))
+            position = end
+        return entities
 
     @cached_property
     def marked_description_html(self):
         """English description with named entities from :attr:`ner_tags`
         overlaid, as HTML for display. Entities in :attr:`ENTITY_TAGS` are
         wrapped in ``<mark class="entity-<tag>">`` (e.g. ``entity-per``); other
-        tags, and any with invalid or overlapping offsets, are skipped.
+        tags, and any with invalid or overlapping offsets, are skipped. People
+        separated only by "b." or "bt." are marked as a single entity.
         Offsets count unicode characters; the end offset is exclusive."""
         # NOTE: use the English field explicitly; with modeltranslation,
         # description depends on the active language
@@ -907,10 +936,7 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         # (descriptions may contain inline HTML such as <b> and <em>)
         parts = []
         position = 0
-        for entity in sorted(self.ner_tags, key=lambda e: e["start"]):
-            tag, start, end = entity["tag"], entity["start"], entity["end"]
-            if tag not in self.ENTITY_TAGS or not position <= start < end <= len(text):
-                continue
+        for tag, start, end in self.merged_ner_tags:
             parts.append(text[position:start])
             # if an entity includes inline HTML tags, only mark the text
             # around them, so that marks are not improperly nested
