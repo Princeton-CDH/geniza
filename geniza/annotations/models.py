@@ -16,6 +16,7 @@ from django.urls import reverse
 from geniza.common.models import TrackChangesModel
 from geniza.common.utils import absolutize_url
 from geniza.corpus.annotation_utils import document_id_from_manifest_uri
+from geniza.corpus.ner import realign_tags
 
 logger = logging.getLogger(__name__)
 
@@ -276,11 +277,18 @@ class Annotation(TrackChangesModel):
         except IndexError:
             pass
 
+    @staticmethod
+    def to_json(content):
+        """serialize annotation content as JSON text, as for :attr:`content_json`"""
+        # sort keys so that text does not depend on the order of keys, which
+        # differs between edited content and content loaded from the database
+        return json.dumps(content, ensure_ascii=False, sort_keys=True)
+
     @property
     def content_json(self):
         """annotation :attr:`content` as JSON text; offsets in
         :attr:`ner_tags` refer to this text"""
-        return json.dumps(self.content, ensure_ascii=False)
+        return self.to_json(self.content)
 
     @cached_property
     def ner_marked_content(self):
@@ -350,6 +358,42 @@ class Annotation(TrackChangesModel):
         """cached property to indicate whether or not this is a block-level
         annotation with line-level children"""
         return self.lines.exists()
+
+    def save(self, *args, **kwargs):
+        """Save annotation; if content has changed, updates offsets in
+        :attr:`ner_tags` to match"""
+        update_fields = kwargs.get("update_fields")
+        if self.update_ner_tags(update_fields) and update_fields is not None:
+            kwargs["update_fields"] = {*update_fields, "ner_tags"}
+        super().save(*args, **kwargs)
+
+    def update_ner_tags(self, update_fields=None):
+        """If annotation content differs from the saved version, update
+        offsets in :attr:`ner_tags` to match. Does not save; returns True if
+        tags were changed. Tags that have also been changed are left as is."""
+        if not self.ner_tags or self._state.adding:
+            return False
+        # content is not being saved
+        if update_fields is not None and "content" not in update_fields:
+            return False
+        # compare with the database, since the saved tags refer to that content
+        # (content may be changed in place, so changes can't be tracked)
+        saved = (
+            Annotation.objects.filter(pk=self.pk)
+            .values_list("content", "ner_tags")
+            .first()
+        )
+        if not saved:
+            return False
+        old_content, old_tags = saved
+        old_text, new_text = self.to_json(old_content), self.content_json
+        if old_text == new_text or old_tags != self.ner_tags:
+            return False
+        self.ner_tags = realign_tags(old_text, new_text, old_tags)
+        # clear cached properties based on the previous tags or content
+        for name in ("ner_marked_content", "marked_body_content", "body_content"):
+            self.__dict__.pop(name, None)
+        return self.ner_tags != old_tags
 
     def set_content(self, data):
         """Set or update annotation content and model fields.

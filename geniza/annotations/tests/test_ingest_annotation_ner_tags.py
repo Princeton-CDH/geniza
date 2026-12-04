@@ -57,6 +57,13 @@ def test_convert_offsets():
     with pytest.raises(ValueError, match="not found"):
         convert_offsets("Musa", [{"tag": "PER", "start": 0, "end": 4}], "Ali")
 
+    # string moved, e.g. keys in a different order; whitespace characters differ
+    text = '{"type": "TextualBody", "label": " Verso", "value": "x"}'
+    new_text = '{"label": "\xa0Verso", "type": "TextualBody", "value": "x"}'
+    tag = {"tag": "MISC", "start": text.index("Verso"), "end": text.index("Verso") + 5}
+    converted = convert_offsets(text, [tag], new_text)
+    assert new_text[converted[0]["start"] : converted[0]["end"]] == "Verso"
+
 
 def test_ingest(tmp_path, anno):
     modified = anno.modified
