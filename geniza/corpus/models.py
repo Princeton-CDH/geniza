@@ -49,6 +49,7 @@ from geniza.common.utils import absolutize_url
 from geniza.corpus.annotation_utils import document_id_from_manifest_uri
 from geniza.corpus.dates import DocumentDateMixin, PartialDate, standard_date_display
 from geniza.corpus.iiif_utils import GenizaManifestImporter, get_iiif_string
+from geniza.corpus.ner import realign_tags
 from geniza.corpus.solr_queryset import DocumentSolrQuerySet
 from geniza.footnotes.models import Creator, Footnote
 
@@ -753,7 +754,42 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
                 desc = re.sub(r"[\xa0 ]+", " ", desc)
                 setattr(self, "description_%s" % lang_code, desc)
 
+        # keep named entity tags in sync with the description
+        if self.update_ner_tags(kwargs.get("update_fields")) and kwargs.get(
+            "update_fields"
+        ):
+            kwargs["update_fields"] = {*kwargs["update_fields"], "ner_tags"}
+
         super().save(*args, **kwargs)
+
+    def update_ner_tags(self, update_fields=None):
+        """If the English description differs from the saved version, update
+        offsets in :attr:`ner_tags` to match. Does not save; returns True if
+        tags were changed. Tags that have also been changed are left as is."""
+        if not self.pk or not self.ner_tags:
+            return False
+        # description is not being saved
+        if update_fields is not None and not {"description", "description_en"} & set(
+            update_fields
+        ):
+            return False
+        # compare with the database, since the saved tags refer to that text
+        saved = (
+            Document.objects.filter(pk=self.pk)
+            .values_list("description_en", "ner_tags")
+            .first()
+        )
+        if not saved:
+            return False
+        old_text, old_tags = saved[0] or "", saved[1]
+        new_text = self.description_en or ""
+        if old_text == new_text or old_tags != self.ner_tags:
+            return False
+        self.ner_tags = realign_tags(old_text, new_text, old_tags)
+        # clear cached properties based on the previous tags
+        for name in ("merged_ner_tags", "marked_description_html"):
+            self.__dict__.pop(name, None)
+        return self.ner_tags != old_tags
 
     # NOTE: inherits clean() method from DocumentDateMixin
     # make sure to call super().clean() if extending!
