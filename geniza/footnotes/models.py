@@ -754,12 +754,12 @@ class Footnote(TrackChangesModel):
     @cached_property
     def marked_content_html(self):
         """:attr:`content_html` with named entities from annotations'
-        marked content highlighted, where available"""
+        NER tags highlighted, where available"""
         return self.get_content_html(marked=True)
 
     def get_content_html(self, marked=False):
         """content as html, as in :attr:`content_html`; when ``marked`` is
-        True, highlights named entities from annotations' marked content"""
+        True, highlights named entities from annotations' NER tags"""
         # NOTE: previously only returned if type was digital edition;
         # now that we're using foreign keys, return content from
         # any associated annotations, regardless of what doc relation.

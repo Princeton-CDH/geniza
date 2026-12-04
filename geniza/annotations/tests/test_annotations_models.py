@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 from django.urls import reverse
 
-from geniza.annotations.models import Annotation, marked_content_html
+from geniza.annotations.models import Annotation, marked_content_html, overlay_ner_tags
 from geniza.common.utils import absolutize_url
 from geniza.footnotes.models import Footnote
 
@@ -250,30 +250,84 @@ class TestAnnotation:
     @pytest.mark.django_db
     def test_marked_body_content(self):
         anno = Annotation(content={"body": [{"value": "<p>from Musa in Misr</p>"}]})
-        # no marked content: falls back to body content
+        # no tags: falls back to body content
+        assert anno.ner_marked_content is None
         assert anno.marked_body_content == anno.body_content
 
-        anno.marked_content = marked_json(
-            "<p>from <PER>Musa</PER> in <LOC>Misr</LOC></p>"
-        )
+        text = anno.content_json
+        anno.ner_tags = [
+            {"tag": "PER", "start": text.index("Musa"), "end": text.index("Musa") + 4}
+        ]
+        del anno.ner_marked_content
         del anno.marked_body_content
+        # marked block content uses marked body; unmarked block content does not
+        assert '<mark class="entity-per">Musa</mark>' in anno.marked_body_content
+        assert anno.marked_block_content_html == [anno.marked_body_content]
+        assert anno.block_content_html == [anno.body_content]
+
+    @pytest.mark.django_db
+    def test_marked_body_content_ner_tags(self):
+        anno = Annotation(content={"body": [{"value": "<p>from Musa in Misr</p>"}]})
+        text = anno.content_json
+        assert json.loads(text) == anno.content
+        anno.ner_tags = [
+            {"tag": "LOC", "start": text.index("Misr"), "end": text.index("Misr") + 4},
+            {"tag": "PER", "start": text.index("Musa"), "end": text.index("Musa") + 4},
+        ]
+        # tags overlaid on the content json
+        assert anno.ner_marked_content == text.replace(
+            "Musa", "<PER>Musa</PER>"
+        ).replace("Misr", "<LOC>Misr</LOC>")
         assert anno.marked_body_content == (
             '<p>from <mark class="entity-per">Musa</mark> in '
             '<mark class="entity-loc">Misr</mark></p>'
         )
-        # marked block content uses marked body; unmarked block content does not
-        assert anno.marked_block_content_html == [anno.marked_body_content]
-        assert anno.block_content_html == [anno.body_content]
-
-        # text differing from current transcription: falls back to body content
-        anno.marked_content = marked_json("<p>from <PER>Musa</PER></p>")
+        # empty list: no entities
+        anno.ner_tags = []
+        del anno.ner_marked_content
         del anno.marked_body_content
         assert anno.marked_body_content == anno.body_content
 
-        # unparseable: falls back to body content
-        anno.marked_content = "not json"
+        # tags breaking the json: falls back to body content
+        anno.ner_tags = [{"tag": "PER", "start": 0, "end": 3}]
+        del anno.ner_marked_content
         del anno.marked_body_content
         assert anno.marked_body_content == anno.body_content
+
+        # non-ascii text is not escaped, so offsets count characters
+        anno = Annotation(content={"body": [{"value": "من موسى"}]})
+        start = anno.content_json.index("موسى")
+        anno.ner_tags = [{"tag": "PER", "start": start, "end": start + 4}]
+        assert anno.marked_body_content == 'من <mark class="entity-per">موسى</mark>'
+
+
+class TestOverlayNerTags:
+    def test_overlay(self):
+        tags = [
+            {"tag": "LOC", "start": 10, "end": 16},
+            {"tag": "PER", "start": 0, "end": 4},
+        ]
+        assert overlay_ner_tags("Musa from Fustat", tags) == (
+            "<PER>Musa</PER> from <LOC>Fustat</LOC>"
+        )
+
+    def test_invalid(self):
+        text = "Musa from Fustat"
+        for tag in [
+            {"tag": "PER", "start": 5, "end": 5},
+            {"tag": "PER", "start": 10, "end": 20},
+            {"tag": "PER", "start": "0", "end": 4},
+            {"tag": "<b>", "start": 0, "end": 4},
+            {"start": 0, "end": 4},
+            "PER",
+        ]:
+            assert overlay_ner_tags(text, [tag]) == text
+        # overlapping
+        tags = [
+            {"tag": "PER", "start": 0, "end": 9},
+            {"tag": "LOC", "start": 5, "end": 9},
+        ]
+        assert overlay_ner_tags(text, tags) == "<PER>Musa from</PER> Fustat"
 
 
 def marked_json(value):

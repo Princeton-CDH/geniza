@@ -1,12 +1,12 @@
 """
-Script to remove marked content (annotation content with named entity tags)
-from annotations on documents in a range of PGPIDs (inclusive of both the
-first and last PGPID). Annotation content is not changed.
+Script to remove named entity tags from annotations on documents in a range of PGPIDs (inclusive of both the
+first and last PGPID). Annotation content is not changed. Each annotation is
+reported with its id and PGPID.
 
 Intended to be run manually from the shell as follows:
-./manage.py remove_annotation_marked_content 444 500
+./manage.py remove_annotation_ner_tags 444 500
 
-Use the same PGPID twice to remove marked content for a single document, and
+Use the same PGPID twice to remove tags for a single document, and
 --dry-run to preview without saving.
 """
 
@@ -16,7 +16,7 @@ from geniza.annotations.models import Annotation
 
 
 class Command(BaseCommand):
-    """Remove marked content from annotations in a range of PGPIDs"""
+    """Remove named entity tags from annotations in a range of PGPIDs"""
 
     help = __doc__
 
@@ -40,20 +40,31 @@ class Command(BaseCommand):
             footnote__content_type__app_label="corpus",
             footnote__content_type__model="document",
             footnote__object_id__range=(start, end),
-            marked_content__isnull=False,
+            ner_tags__isnull=False,
         )
-        if options["dry_run"]:
-            count = annotations.count()
-        else:
+        # report in order of PGPID; list before updating, since updated
+        # annotations no longer match the filter
+        found = list(
+            annotations.order_by("footnote__object_id", "pk").values_list(
+                "pk", "footnote__object_id"
+            )
+        )
+        verb = "Would remove" if options["dry_run"] else "Removed"
+        for pk, pgpid in found:
+            self.stdout.write(f"{verb} tags from annotation {pk} (PGPID {pgpid})")
+        count = len(found)
+        if not options["dry_run"]:
             # update directly instead of calling save, which would change
-            # the modified date; marked content is not indexed
-            count = annotations.update(marked_content=None)
+            # the modified date; tags are not indexed
+            Annotation.objects.filter(pk__in=[pk for pk, _ in found]).update(
+                ner_tags=None
+            )
 
         self.stdout.write(
             self.style.SUCCESS(
-                "%s marked content from %d annotation(s) in PGPID range %d-%d"
+                "%s tags from %d annotation(s) in PGPID range %d-%d"
                 % (
-                    "Would remove" if options["dry_run"] else "Removed",
+                    verb,
                     count,
                     start,
                     end,

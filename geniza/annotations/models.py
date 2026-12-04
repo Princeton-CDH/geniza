@@ -90,6 +90,36 @@ def marked_content_html(marked_content):
     return _sentinels_to_html(ENTITY_TAG_RE.sub(entity_sentinel, html))
 
 
+def overlay_ner_tags(text, ner_tags):
+    """Insert named entity tags (e.g. ``<PER>...</PER>``) into text, from a
+    list of dictionaries with tag and start and end character offsets (end
+    exclusive). Tags with invalid or overlapping offsets are skipped."""
+    parts = []
+    position = 0
+
+    def start(entity):
+        value = entity.get("start") if isinstance(entity, dict) else None
+        return value if type(value) is int else -1
+
+    for entity in sorted(ner_tags, key=start):
+        try:
+            tag, start, end = entity["tag"], entity["start"], entity["end"]
+        except (KeyError, TypeError):
+            continue
+        if (
+            not isinstance(tag, str)
+            or not re.fullmatch(r"[A-Z]+", tag)
+            or type(start) is not int
+            or type(end) is not int
+            or not position <= start < end <= len(text)
+        ):
+            continue
+        parts.extend([text[position:start], f"<{tag}>", text[start:end], f"</{tag}>"])
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
 def annotations_to_list(annotations, uri):
     """Generate an AnnotationList from a list of annotations.
     Must specify the uri for the annotation list id.
@@ -158,11 +188,14 @@ class Annotation(TrackChangesModel):
     #: to others in the same block or canvas; and "textGranularity", which indicates whether this
     #: is a block- or line-level annotation
     content = models.JSONField()
-    #: annotation content with named entities marked up as XML
-    marked_content = models.TextField(
+    #: named entity tags in the annotation content, as a list of dictionaries
+    #: with tag and start and end character offsets (end exclusive), e.g.
+    #: ``[{"tag": "PER", "start": 217, "end": 228}]``
+    ner_tags = models.JSONField(
         blank=True,
         null=True,
-        help_text="Annotation content with named entities marked up as XML",
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
     )
     #: optional canonical identifier, for annotations imported from another source
     canonical = models.CharField(max_length=255, blank=True)
@@ -243,13 +276,29 @@ class Annotation(TrackChangesModel):
         except IndexError:
             pass
 
+    @property
+    def content_json(self):
+        """annotation :attr:`content` as JSON text; offsets in
+        :attr:`ner_tags` refer to this text"""
+        return json.dumps(self.content, ensure_ascii=False)
+
+    @cached_property
+    def ner_marked_content(self):
+        """annotation content as JSON text, with named entities from
+        :attr:`ner_tags` marked up as XML tags (e.g. ``<PER>...</PER>``);
+        None if there are no NER tags"""
+        if self.ner_tags is None:
+            return None
+        return overlay_ner_tags(self.content_json, self.ner_tags)
+
     @cached_property
     def marked_body_content(self):
-        """annotation body content with named entities from
-        :attr:`marked_content` highlighted; falls back to :attr:`body_content`
-        when there is no marked content or it cannot be parsed"""
-        if self.marked_content:
-            html = marked_content_html(self.marked_content)
+        """annotation body content with named entities from :attr:`ner_tags`
+        highlighted; falls back to :attr:`body_content` when there are no
+        tags or the marked content cannot be parsed"""
+        marked = self.ner_marked_content
+        if marked:
+            html = marked_content_html(marked)
             if html is None:
                 logger.warning(
                     "Could not parse marked content for annotation %s", self.pk
