@@ -1,0 +1,164 @@
+import csv
+import json
+import uuid
+from io import StringIO
+
+import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
+
+from geniza.annotations.management.commands.ingest_annotation_ner_tags import (
+    convert_offsets,
+)
+from geniza.annotations.models import Annotation
+
+HEADER = ("annotation_id", "PGPID", "json_formated_text", "ner_tags")
+#: NER input: differs from stored content in formatting, with a hard line break
+TEXT = '{ "body": [ { "value": "<p>from Musa in\nFustat</p>" } ] }'
+
+
+def tags(*entities):
+    """tags for entity text in TEXT"""
+    return json.dumps(
+        [
+            {"tag": tag, "start": TEXT.index(text), "end": TEXT.index(text) + len(text)}
+            for tag, text in entities
+        ]
+    )
+
+
+TAGS = tags(("PER", "Musa"), ("LOC", "Fustat"))
+
+
+@pytest.fixture
+def anno(annotation):
+    annotation.content["body"] = [{"value": "<p>from Musa in Fustat</p>"}]
+    annotation.save()
+    return annotation
+
+
+def ingest(tmp_path, rows, *args, header=HEADER):
+    """write rows to a CSV and run the command; returns output"""
+    path = tmp_path / "tags.csv"
+    with open(path, "w", encoding="utf-8", newline="") as csvfile:
+        csv.writer(csvfile).writerows([header, *rows])
+    out = StringIO()
+    call_command("ingest_annotation_ner_tags", str(path), *args, stdout=out)
+    return out.getvalue()
+
+
+def test_convert_offsets():
+    text = "a  Musa\nb"
+    new_text = '"a Musa b"'
+    tag = {"tag": "PER", "start": 3, "end": 7}
+    assert convert_offsets(text, [tag], new_text) == [
+        {"tag": "PER", "start": 3, "end": 7}
+    ]
+    with pytest.raises(ValueError, match="not found"):
+        convert_offsets("Musa", [{"tag": "PER", "start": 0, "end": 4}], "Ali")
+
+    # string moved, e.g. keys in a different order; whitespace characters differ
+    text = '{"type": "TextualBody", "label": " Verso", "value": "x"}'
+    new_text = '{"label": "\xa0Verso", "type": "TextualBody", "value": "x"}'
+    tag = {"tag": "MISC", "start": text.index("Verso"), "end": text.index("Verso") + 5}
+    converted = convert_offsets(text, [tag], new_text)
+    assert new_text[converted[0]["start"] : converted[0]["end"]] == "Verso"
+
+
+def test_ingest(tmp_path, anno):
+    modified = anno.modified
+    other = Annotation.objects.create(
+        footnote=anno.footnote, content=anno.content, ner_tags=[]
+    )
+    rows = [(anno.pk, "123", TEXT, TAGS)]
+
+    # dry run does not save
+    assert "Would update 1 annotation(s)" in ingest(tmp_path, rows, "--dry-run")
+    anno.refresh_from_db()
+    assert anno.ner_tags is None
+
+    assert "Updated 1 annotation(s)" in ingest(tmp_path, rows)
+    anno = Annotation.objects.get(pk=anno.pk)
+    # offsets converted to the stored content
+    text = anno.content_json
+    assert [text[t["start"] : t["end"]] for t in anno.ner_tags] == ["Musa", "Fustat"]
+    assert '<mark class="entity-per">Musa</mark>' in anno.marked_body_content
+    assert '<mark class="entity-loc">Fustat</mark>' in anno.marked_body_content
+    assert anno.modified == modified
+    # annotation not in the CSV is not changed
+    other.refresh_from_db()
+    assert other.ner_tags == []
+
+    # rerun has nothing to update
+    assert "Updated 0 annotation(s); 1 unchanged" in ingest(tmp_path, rows)
+
+    # empty list replaces existing tags
+    ingest(tmp_path, [(anno.pk, "123", TEXT, "[]")])
+    anno.refresh_from_db()
+    assert anno.ner_tags == []
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        (TEXT, ""),
+        (TEXT, "not json"),
+        (TEXT, "{}"),
+        (TEXT, "[1]"),
+        (TEXT, '[{"tag": "PER", "start": 1}]'),
+        (TEXT, '[{"tag": "PER", "start": "1", "end": 2}]'),
+        (TEXT, '[{"tag": "<b>", "start": 1, "end": 2}]'),
+        (TEXT, '[{"tag": "PER", "start": 5, "end": 5}]'),
+        (TEXT, '[{"tag": "PER", "start": 0, "end": 500}]'),
+        # tag breaks the json
+        (TEXT, '[{"tag": "PER", "start": 0, "end": 5}]'),
+        # entity not in annotation
+        (TEXT.replace("Musa", "Yosef"), tags(("PER", "Musa")).replace("Musa", "x")),
+        # transcription differs
+        (
+            TEXT.replace("Fustat", "Misr"),
+            json.dumps(
+                [
+                    {
+                        "tag": "LOC",
+                        "start": TEXT.index("Fustat"),
+                        "end": TEXT.index("Fustat") + 4,
+                    }
+                ]
+            ),
+        ),
+    ],
+)
+def test_skipped(tmp_path, anno, text, value):
+    Annotation.objects.filter(pk=anno.pk).update(ner_tags=[])
+    out = ingest(tmp_path, [(anno.pk, "123", text, value)])
+    assert "Updated 0 annotation(s)" in out
+    assert ("1 invalid" if value else "1 blank") in out
+    if value:
+        assert f"Skipped annotation {anno.pk} (PGPID 123): " in out
+    anno.refresh_from_db()
+    assert anno.ner_tags == []
+
+
+def test_not_found(tmp_path, anno):
+    pk = uuid.uuid4()
+    out = ingest(tmp_path, [(pk, "123", TEXT, TAGS)])
+    assert "1 not found" in out
+    assert f"Skipped annotation {pk} (PGPID 123): not found" in out
+    out = ingest(tmp_path, [(pk, "", TEXT, TAGS)])
+    assert f"Skipped annotation {pk} (PGPID unknown): not found" in out
+
+
+@pytest.mark.django_db
+def test_invalid_csv(tmp_path):
+    pk = uuid.uuid4()
+    with pytest.raises(CommandError, match="missing columns: ner_tags"):
+        ingest(tmp_path, [], header=HEADER[:3])
+    with pytest.raises(CommandError, match="missing columns: PGPID"):
+        ingest(tmp_path, [], header=("annotation_id", "json_formated_text", "ner_tags"))
+    with pytest.raises(CommandError, match="Invalid annotation id on row 2"):
+        ingest(tmp_path, [("abc", "123", TEXT, TAGS)])
+    with pytest.raises(CommandError, match="Duplicate annotation id"):
+        ingest(tmp_path, [(pk, "1", TEXT, TAGS), (pk, "1", TEXT, TAGS)])
+    with pytest.raises(CommandError, match="not found"):
+        call_command("ingest_annotation_ner_tags", str(tmp_path / "no.csv"))

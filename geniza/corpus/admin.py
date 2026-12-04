@@ -28,6 +28,10 @@ from geniza.common.admin import (
     TypedRelationInline,
     custom_empty_field_list_filter,
 )
+from geniza.common.utils import (
+    HIGHLIGHT_ENTITIES_SESSION_KEY,
+    highlight_entities_enabled,
+)
 from geniza.common.views import SolrDownError
 from geniza.corpus.dates import DocumentDateMixin, standard_date_display
 from geniza.corpus.forms import (
@@ -219,6 +223,43 @@ class DocumentForm(forms.ModelForm):
             raise ValidationError(
                 "The same language cannot be both primary and secondary."
             )
+
+
+class EntityHighlightingListFilter(admin.SimpleListFilter):
+    """List filter used as a toggle for named entity highlighting in document
+    descriptions and transcriptions. Does not filter the queryset; the
+    selected value is stored in the user's session."""
+
+    title = "named entity highlighting"
+    parameter_name = "highlight"
+
+    def __init__(self, request, params, model, model_admin):
+        super().__init__(request, params, model, model_admin)
+        if self.value() in ("on", "off"):
+            request.session[HIGHLIGHT_ENTITIES_SESSION_KEY] = self.value() == "on"
+        self.enabled = highlight_entities_enabled(request)
+
+    def lookups(self, request, model_admin):
+        return (
+            ("on", "On"),
+            ("off", "Off"),
+        )
+
+    def queryset(self, request, queryset):
+        # toggle only; never filters documents
+        return queryset
+
+    def choices(self, changelist):
+        # no "All" option; selection reflects the current setting
+        current = "on" if self.enabled else "off"
+        for lookup, title in self.lookup_choices:
+            yield {
+                "selected": lookup == current,
+                "query_string": changelist.get_query_string(
+                    {self.parameter_name: lookup}
+                ),
+                "display": title,
+            }
 
 
 class HasTranscriptionListFilter(admin.SimpleListFilter):
@@ -562,6 +603,7 @@ class DocumentAdmin(
         return "The authors selected below will appear in the citation at the bottom of the public document page."
 
     list_filter = (
+        EntityHighlightingListFilter,
         "doctype",
         HasTranscriptionListFilter,
         HasTranslationListFilter,

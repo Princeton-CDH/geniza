@@ -34,7 +34,7 @@ from requests.exceptions import ConnectionError
 from tabular_export.admin import export_to_csv_response
 from taggit.models import Tag
 
-from geniza.common.utils import absolutize_url
+from geniza.common.utils import absolutize_url, highlight_entities_enabled
 from geniza.common.views import SolrDownError, SolrDownMixin
 from geniza.corpus import iiif_utils
 from geniza.corpus.forms import DocumentMergeForm, DocumentSearchForm, TagMergeForm
@@ -487,6 +487,14 @@ class DocumentDetailBase(SolrLastModifiedMixin):
         """Filter solr last modified query by pgpid"""
         return {"pgpid_i": self.kwargs["pk"], "item_type_s": "document"}
 
+    def last_modified(self):
+        """Skip last modified (and 304 Not Modified responses) for logged-in
+        users, since their page content depends on session state such as
+        the named entity highlighting toggle, not only on the indexed document"""
+        if self.request.user.is_authenticated:
+            return None
+        return super().last_modified()
+
 
 class DocumentDetailView(DocumentDetailBase, DetailView):
     """public display of a single :class:`~geniza.corpus.models.Document`"""
@@ -559,7 +567,11 @@ class DocumentDetailView(DocumentDetailBase, DetailView):
                 "related_places": self.object.documentplacerelation_set.order_by(
                     "type__order", "type__name", "place__slug"
                 ),
-                "descriptions": self.object.description_translations,
+                # NER-marked description only for logged-in users,
+                # unless turned off via the document admin filter
+                "descriptions": self.object.get_description_translations(
+                    marked=highlight_entities_enabled(self.request)
+                ),
             }
         )
         return context_data
