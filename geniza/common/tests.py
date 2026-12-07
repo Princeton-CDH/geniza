@@ -608,7 +608,7 @@ class TestToggleEntityHighlighting:
 
     def test_toggle_single_document(self, admin_client):
         response = admin_client.post(
-            self.url, {"highlight": "off", "document": "1", "next": "/en/documents/1/"}
+            self.url, {"highlight": "off", "document": "1", "page": "document"}
         )
         assert response.status_code == 303
         assert response.url == "/en/documents/1/"
@@ -617,31 +617,62 @@ class TestToggleEntityHighlighting:
         assert session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {"1": False}
         assert HIGHLIGHT_ENTITIES_SESSION_KEY not in session
         # turning back on matches the default, so the override is removed
-        admin_client.post(self.url, {"highlight": "on", "document": "1", "next": "/"})
+        admin_client.post(self.url, {"highlight": "on", "document": "1"})
         assert admin_client.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {}
 
     def test_invalid_params(self, admin_client):
-        admin_client.post(self.url, {"highlight": "off", "next": "/"})
-        admin_client.post(self.url, {"highlight": "off", "document": "x", "next": "/"})
-        admin_client.post(
-            self.url, {"highlight": "bogus", "document": "1", "next": "/"}
-        )
+        for data in (
+            {"highlight": "off"},
+            {"highlight": "off", "document": "x"},
+            {"highlight": "bogus", "document": "1"},
+        ):
+            response = admin_client.post(self.url, data)
+            assert response.status_code == 303
         assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in admin_client.session
 
-    def test_unsafe_next(self, admin_client):
+    @pytest.mark.parametrize(
+        "data,expected",
+        [
+            ({"page": "document-scholarship"}, "/en/documents/1/scholarship/"),
+            ({"page": "related-documents"}, "/en/documents/1/related/"),
+            (
+                {"page": "document-transcribe", "source": "5"},
+                "/en/documents/1/transcribe/5/",
+            ),
+            (
+                {"page": "document-translate", "source": "5"},
+                "/en/documents/1/translate/5/",
+            ),
+            # missing or invalid source id: document page
+            ({"page": "document-transcribe"}, "/en/documents/1/"),
+            ({"page": "document-transcribe", "source": "x"}, "/en/documents/1/"),
+            # unknown page: document page
+            ({"page": "admin:index"}, "/en/documents/1/"),
+            ({}, "/en/documents/1/"),
+        ],
+    )
+    def test_redirect(self, admin_client, data, expected):
         response = admin_client.post(
-            self.url,
-            {"highlight": "off", "document": "1", "next": "https://example.com/"},
+            self.url, {"highlight": "off", "document": "1", **data}
         )
-        assert response.url == "/"
+        assert response.url == expected
+
+    def test_no_open_redirect(self, admin_client):
+        # urls from the request are never used for the redirect
+        for data in (
+            {"document": "1", "next": "https://example.com/"},
+            {"document": "1", "page": "https://example.com/"},
+            {"document": "1", "page": "//example.com"},
+            {"document": "https://example.com/"},
+        ):
+            response = admin_client.post(self.url, {"highlight": "off", **data})
+            assert "example.com" not in response.url
 
     def test_get_not_allowed(self, admin_client):
         assert admin_client.get(self.url).status_code == 405
 
     def test_permission_required(self, client):
-        response = client.post(
-            self.url, {"highlight": "off", "document": "1", "next": "/"}
-        )
+        response = client.post(self.url, {"highlight": "off", "document": "1"})
         # redirected to login; session not changed
         assert response.status_code == 302
         assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in client.session

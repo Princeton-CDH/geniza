@@ -160,12 +160,14 @@ class TestDocumentDetailTemplate:
         assertContains(response, 'role="switch" aria-checked="true"')
         assertContains(response, 'name="highlight" value="off"')
         assertContains(response, 'name="document" value="%d"' % document.pk)
+        assertContains(response, 'name="page" value="document"')
+        assertNotContains(response, 'name="next"')
         admin_client.post(
             toggle_url,
             {
                 "highlight": "off",
                 "document": document.pk,
-                "next": document.get_absolute_url(),
+                "page": "document",
             },
         )
         response = admin_client.get(document.get_absolute_url())

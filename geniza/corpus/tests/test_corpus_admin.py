@@ -762,7 +762,7 @@ class TestDescriptionEntityEditor:
         # turned off for this document only: text box without highlights
         admin_client.post(
             reverse("common:toggle-entity-highlighting"),
-            {"highlight": "off", "document": document.pk, "next": "/"},
+            {"highlight": "off", "document": document.pk},
         )
         response = admin_client.get(url)
         assertContains(response, 'class="entity-editor"')

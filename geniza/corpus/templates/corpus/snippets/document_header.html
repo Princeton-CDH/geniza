@@ -6,7 +6,11 @@
         {# named entity highlighting switch for this document only; setting is stored in the session #}
         <form class="highlight-toggle" method="post" action="{% url 'common:toggle-entity-highlighting' %}" data-turbo="false">
             {% csrf_token %}
-            <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+            {# page to return to; the redirect url is built server-side from these #}
+            <input type="hidden" name="page" value="{{ request.resolver_match.url_name }}" />
+            {% if request.resolver_match.kwargs.source_pk %}
+                <input type="hidden" name="source" value="{{ request.resolver_match.kwargs.source_pk }}" />
+            {% endif %}
             {% highlight_entities document as highlight_doc_entities %}
             <input type="hidden" name="document" value="{{ document.pk }}" />
             <input type="hidden" name="highlight" value="{% if highlight_doc_entities %}off{% else %}on{% endif %}" />
