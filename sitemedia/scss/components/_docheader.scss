@@ -43,8 +43,55 @@ html[lang="ar"] span#formatted-title {
     width: 100%;
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     @include breakpoints.for-tablet-landscape-up {
         top: auto;
+    }
+    // named entity highlighting on/off switch, next to the edit link
+    form.highlight-toggle button {
+        display: flex;
+        align-items: center;
+        gap: spacing.$spacing-xs;
+        background: none;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        color: var(--on-background);
+        font-family: inherit;
+        font-size: inherit;
+        .switch {
+            position: relative;
+            flex-shrink: 0;
+            width: 2.25rem;
+            height: 1.25rem;
+            border-radius: 0.625rem;
+            background-color: var(--on-background-25);
+            transition: background-color 0.15s ease-in-out;
+            &::after {
+                content: "";
+                position: absolute;
+                top: 0.125rem;
+                inset-inline-start: 0.125rem;
+                width: 1rem;
+                height: 1rem;
+                border-radius: 50%;
+                background-color: var(--background);
+                transition: transform 0.15s ease-in-out;
+            }
+        }
+        &[aria-checked="true"] .switch {
+            background-color: var(--secondary);
+            &::after {
+                transform: translateX(1rem);
+            }
+        }
+        html[dir="rtl"] &[aria-checked="true"] .switch::after {
+            transform: translateX(-1rem);
+        }
+        &:focus-visible .switch {
+            outline: 2px solid var(--link-primary);
+            outline-offset: 2px;
+        }
     }
     a.edit-link {
         span {

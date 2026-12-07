@@ -137,16 +137,41 @@ class Timerable:
         return Timer(desc=desc, to_print=to_print, print_func=print_func)
 
 
-#: session key for the logged-in user's named entity highlighting preference
+#: session key for the logged-in user's default named entity highlighting
+#: preference (all documents), set from the document admin list
 HIGHLIGHT_ENTITIES_SESSION_KEY = "highlight_named_entities"
+#: session key for per-document overrides of the default, set from the
+#: switch on a document page: a dict of document id (as str) to bool
+HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY = "highlight_named_entities_documents"
 
 
-def highlight_entities_enabled(request):
+def highlight_entities_enabled(request, document_id=None):
     """whether named entity highlighting should be shown for this request:
-    the user must be logged in and not have turned highlighting off
-    (via the document admin list filter); on by default"""
+    the user must be logged in. If a document id is given and the user has
+    switched highlighting on or off for that document, use that; otherwise
+    use the default set in the document admin list, which is on unless
+    turned off."""
     user = getattr(request, "user", None)
     if not (user and user.is_authenticated):
         return False
     session = getattr(request, "session", None) or {}
+    if document_id is not None:
+        overrides = session.get(HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY) or {}
+        if str(document_id) in overrides:
+            return overrides[str(document_id)]
     return session.get(HIGHLIGHT_ENTITIES_SESSION_KEY, True)
+
+
+def set_document_highlight_entities(request, document_id, enabled):
+    """Turn named entity highlighting on or off for a single document,
+    for the current user's session. Stores an override only when it differs
+    from the default setting."""
+    overrides = dict(
+        request.session.get(HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY) or {}
+    )
+    if enabled == request.session.get(HIGHLIGHT_ENTITIES_SESSION_KEY, True):
+        overrides.pop(str(document_id), None)
+    else:
+        overrides[str(document_id)] = enabled
+    # reassign so the session is marked as modified
+    request.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] = overrides

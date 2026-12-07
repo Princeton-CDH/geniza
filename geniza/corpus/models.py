@@ -787,7 +787,11 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
             return False
         self.ner_tags = realign_tags(old_text, new_text, old_tags)
         # clear cached properties based on the previous tags
-        for name in ("merged_ner_tags", "marked_description_html"):
+        for name in (
+            "merged_ner_tags",
+            "marked_description_html",
+            "description_segments",
+        ):
             self.__dict__.pop(name, None)
         return self.ner_tags != old_tags
 
@@ -954,6 +958,24 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
                 entities.append((tag, start, end))
             position = end
         return entities
+
+    @cached_property
+    def description_segments(self):
+        """English description split into segments for the admin editor,
+        as a list of ``(text, tag)``; tag is the entity tag (e.g. "PER") for
+        named entities in :attr:`merged_ner_tags`, None for other text. The
+        text of all segments joined is the description, unchanged."""
+        text = self.description_en or ""
+        segments = []
+        position = 0
+        for tag, start, end in self.merged_ner_tags:
+            if position < start:
+                segments.append((text[position:start], None))
+            segments.append((text[start:end], tag))
+            position = end
+        if position < len(text):
+            segments.append((text[position:], None))
+        return segments
 
     @cached_property
     def marked_description_html(self):

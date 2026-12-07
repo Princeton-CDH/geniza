@@ -3,6 +3,19 @@
 {# edit link #}
 {% if perms.corpus.change_document %}
     <div class="edit-link-container">
+        {# named entity highlighting switch for this document only; setting is stored in the session #}
+        <form class="highlight-toggle" method="post" action="{% url 'common:toggle-entity-highlighting' %}" data-turbo="false">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+            {% highlight_entities document as highlight_doc_entities %}
+            <input type="hidden" name="document" value="{{ document.pk }}" />
+            <input type="hidden" name="highlight" value="{% if highlight_doc_entities %}off{% else %}on{% endif %}" />
+            <button type="submit" role="switch" aria-checked="{% if highlight_doc_entities %}true{% else %}false{% endif %}">
+                {# Translators: label for admin-only toggle switch for named entity highlighting #}
+                <span class="label">{% translate 'Highlight entities' %}</span>
+                <span class="switch" aria-hidden="true"></span>
+            </button>
+        </form>
         <a class="edit-link" href="{% url 'admin:corpus_document_change' document.id %}" data-turbo="false">
             <i class="ph-pencil"></i>
             {# Translators: Document edit link for admins #}

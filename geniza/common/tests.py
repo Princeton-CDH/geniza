@@ -31,11 +31,15 @@ from geniza.common.metadata_export import Exporter, LogEntryExporter, TagExporte
 from geniza.common.middleware import PublicLocaleMiddleware
 from geniza.common.models import UserProfile
 from geniza.common.utils import (
+    HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY,
+    HIGHLIGHT_ENTITIES_SESSION_KEY,
     Echo,
     Timer,
     Timerable,
     absolutize_url,
     custom_tag_string,
+    highlight_entities_enabled,
+    set_document_highlight_entities,
 )
 from geniza.common.views import TagAutocompleteView
 from geniza.corpus.models import Document
@@ -594,3 +598,82 @@ def test_language_switcher(client):
     # should translate the url passed via current_path query param
     assert response.status_code == 200
     assertContains(response, 'href="/ar/documents/100/"')
+
+
+@pytest.mark.django_db
+class TestToggleEntityHighlighting:
+    @property
+    def url(self):
+        return reverse("common:toggle-entity-highlighting")
+
+    def test_toggle_single_document(self, admin_client):
+        response = admin_client.post(
+            self.url, {"highlight": "off", "document": "1", "next": "/en/documents/1/"}
+        )
+        assert response.status_code == 303
+        assert response.url == "/en/documents/1/"
+        session = admin_client.session
+        # override for this document only; default unchanged
+        assert session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {"1": False}
+        assert HIGHLIGHT_ENTITIES_SESSION_KEY not in session
+        # turning back on matches the default, so the override is removed
+        admin_client.post(self.url, {"highlight": "on", "document": "1", "next": "/"})
+        assert admin_client.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {}
+
+    def test_invalid_params(self, admin_client):
+        admin_client.post(self.url, {"highlight": "off", "next": "/"})
+        admin_client.post(self.url, {"highlight": "off", "document": "x", "next": "/"})
+        admin_client.post(
+            self.url, {"highlight": "bogus", "document": "1", "next": "/"}
+        )
+        assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in admin_client.session
+
+    def test_unsafe_next(self, admin_client):
+        response = admin_client.post(
+            self.url,
+            {"highlight": "off", "document": "1", "next": "https://example.com/"},
+        )
+        assert response.url == "/"
+
+    def test_get_not_allowed(self, admin_client):
+        assert admin_client.get(self.url).status_code == 405
+
+    def test_permission_required(self, client):
+        response = client.post(
+            self.url, {"highlight": "off", "document": "1", "next": "/"}
+        )
+        # redirected to login; session not changed
+        assert response.status_code == 302
+        assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in client.session
+
+
+class TestHighlightEntitiesEnabled:
+    def make_request(self, session, authenticated=True):
+        request = RequestFactory().get("/")
+        request.user = Mock(is_authenticated=authenticated)
+        request.session = session
+        return request
+
+    def test_anonymous(self):
+        assert not highlight_entities_enabled(self.make_request({}, False), 1)
+
+    def test_default_and_override(self):
+        request = self.make_request({})
+        assert highlight_entities_enabled(request)
+        assert highlight_entities_enabled(request, 1)
+        request = self.make_request(
+            {
+                HIGHLIGHT_ENTITIES_SESSION_KEY: False,
+                HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY: {"1": True},
+            }
+        )
+        assert not highlight_entities_enabled(request)
+        assert highlight_entities_enabled(request, 1)
+        assert not highlight_entities_enabled(request, 2)
+
+    def test_set_document_highlight_entities(self):
+        request = self.make_request({HIGHLIGHT_ENTITIES_SESSION_KEY: False})
+        set_document_highlight_entities(request, 5, True)
+        assert request.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {"5": True}
+        set_document_highlight_entities(request, 5, False)
+        assert request.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {}

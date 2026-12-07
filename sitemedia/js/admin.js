@@ -9,6 +9,9 @@
 import maplibregl, { ScaleControl } from "maplibre-gl";
 
 window.addEventListener("DOMContentLoaded", () => {
+    // rich text boxes with named entities highlighted (document description)
+    document.querySelectorAll(".entity-editor").forEach(initEntityEditor);
+
     // append image rotation/selection controls to each image in the image order
     // field thumbnail display
     appendImageControls();
@@ -181,6 +184,47 @@ window.addEventListener("DOMContentLoaded", () => {
         }, 10); // a bit hacky, but select2 initializes one tick later than DAL
     });
 });
+
+// Show a rich text box (with named entities highlighted) in place of its
+// textarea, and copy its plain text into the textarea on every change, so that
+// the textarea (the form field) is saved exactly as typed. Uses a
+// "plaintext-only" contenteditable: typing, pasting and Enter only insert plain
+// text, and the highlights move with the text being edited. If the browser
+// does not support it, the plain textarea stays.
+function initEntityEditor(editor) {
+    const textarea = document.getElementById(editor.dataset.textarea);
+    if (!textarea) return;
+    try {
+        editor.contentEditable = "plaintext-only";
+    } catch (e) {
+        return;
+    }
+    if (editor.contentEditable !== "plaintext-only") return;
+
+    // label the editor like the textarea, and focus it on label click
+    const label = document.querySelector(`label[for="${textarea.id}"]`);
+    if (label) {
+        if (!label.id) label.id = `${textarea.id}-label`;
+        editor.setAttribute("aria-labelledby", label.id);
+        label.addEventListener("click", (evt) => {
+            evt.preventDefault();
+            editor.focus();
+        });
+    }
+    if (textarea.disabled || textarea.readOnly) {
+        editor.contentEditable = "false";
+    }
+
+    editor.addEventListener("input", () => {
+        textarea.value = editor.textContent;
+        // remove highlights whose text has been deleted entirely
+        editor.querySelectorAll("mark").forEach((mark) => {
+            if (!mark.textContent) mark.remove();
+        });
+    });
+    textarea.hidden = true;
+    editor.hidden = false;
+}
 
 function onLatLonInput(evt, marker, map) {
     // show message if invalid

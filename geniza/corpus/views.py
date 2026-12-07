@@ -567,10 +567,11 @@ class DocumentDetailView(DocumentDetailBase, DetailView):
                 "related_places": self.object.documentplacerelation_set.order_by(
                     "type__order", "type__name", "place__slug"
                 ),
-                # NER-marked description only for logged-in users,
-                # unless turned off via the document admin filter
+                # NER-marked description only for logged-in users, unless
+                # turned off for all documents (document admin) or this one
+                # (document page switch)
                 "descriptions": self.object.get_description_translations(
-                    marked=highlight_entities_enabled(self.request)
+                    marked=highlight_entities_enabled(self.request, self.object.pk)
                 ),
             }
         )

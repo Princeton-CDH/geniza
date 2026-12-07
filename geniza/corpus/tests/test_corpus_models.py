@@ -1790,6 +1790,31 @@ class TestDocument:
         assert ar_entry is not None
         assert ar_entry["content"] == document.description_ar
 
+    def test_description_segments(self):
+        text = "Letter from Yosef b. Kulayb to Fustat."
+        document = Document(
+            description_en=text,
+            ner_tags=[
+                {"tag": "PER", "start": 12, "end": 17},
+                {"tag": "PER", "start": 21, "end": 27},
+                {"tag": "MISC", "start": 0, "end": 6},
+                {"tag": "LOC", "start": 31, "end": 37},
+            ],
+        )
+        # MISC skipped; patronymic people merged; joined text unchanged
+        assert document.description_segments == [
+            ("Letter from ", None),
+            ("Yosef b. Kulayb", "PER"),
+            (" to ", None),
+            ("Fustat", "LOC"),
+            (".", None),
+        ]
+        assert "".join(t for t, _ in document.description_segments) == text
+        assert Document(description_en="").description_segments == []
+        assert Document(description_en="plain", ner_tags=[]).description_segments == [
+            ("plain", None)
+        ]
+
     def test_marked_description_html(self):
         text = "Letter from Abū Zikrī Kohen, in Fustat <b>Recto</b>"
         person = {"tag": "PER", "start": 12, "end": 27}

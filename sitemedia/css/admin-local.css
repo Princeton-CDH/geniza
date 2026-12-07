@@ -438,3 +438,85 @@ td.field-document_description p {
     max-height: 200px;
     overflow-y: auto;
 }
+
+/* named entity highlight colors; must match --entity-*-bg in
+   sitemedia/scss/base/_colors.scss (public site). Also used by the
+   transcription panel styles (iiif bundle) on the document change form.
+   Light/dark selectors follow Django admin's dark_mode.css. */
+:root,
+html[data-theme="light"] {
+    --entity-per-bg: rgba(86, 120, 86, 0.4);
+    --entity-loc-bg: rgba(52, 120, 220, 0.25);
+    --entity-org-bg: rgba(240, 160, 0, 0.35);
+    --entity-misc-bg: rgba(150, 60, 180, 0.22);
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --entity-per-bg: rgba(195, 127, 151, 0.4);
+        --entity-loc-bg: rgba(100, 160, 255, 0.35);
+        --entity-org-bg: rgba(255, 190, 40, 0.35);
+        --entity-misc-bg: rgba(180, 120, 230, 0.4);
+    }
+    html[data-theme="light"] {
+        --entity-per-bg: rgba(86, 120, 86, 0.4);
+        --entity-loc-bg: rgba(52, 120, 220, 0.25);
+        --entity-org-bg: rgba(240, 160, 0, 0.35);
+        --entity-misc-bg: rgba(150, 60, 180, 0.22);
+    }
+}
+html[data-theme="dark"] {
+    --entity-per-bg: rgba(195, 127, 151, 0.4);
+    --entity-loc-bg: rgba(100, 160, 255, 0.35);
+    --entity-org-bg: rgba(255, 190, 40, 0.35);
+    --entity-misc-bg: rgba(180, 120, 230, 0.4);
+}
+
+/* document description: rich text box with named entities highlighted
+   (see EntityHighlightTextarea and initEntityEditor in admin.js) */
+.entity-editor-wrapper {
+    display: inline-block;
+    width: 610px;
+    max-width: 100%;
+    vertical-align: top;
+}
+.entity-editor {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 10em;
+    max-height: 32em;
+    overflow-y: auto;
+    resize: vertical;
+    padding: 5px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--body-bg);
+    color: var(--body-fg);
+    font-family: var(--font-family-primary);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.entity-editor[hidden] {
+    display: none;
+}
+.entity-editor:focus {
+    outline: none;
+    border-color: var(--body-quiet-color);
+}
+.entity-editor mark[class^="entity-"] {
+    color: inherit;
+    border-radius: 2px;
+}
+.entity-editor mark.entity-per {
+    background-color: var(--entity-per-bg);
+}
+.entity-editor mark.entity-loc {
+    background-color: var(--entity-loc-bg);
+}
+.entity-editor mark.entity-org {
+    background-color: var(--entity-org-bg);
+}
+.entity-editor mark.entity-misc {
+    background-color: var(--entity-misc-bg);
+}

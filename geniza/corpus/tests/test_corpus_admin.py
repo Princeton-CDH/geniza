@@ -22,7 +22,10 @@ from requests.exceptions import ConnectionError
 from taggit.models import Tag
 
 from geniza.annotations.models import Annotation
-from geniza.common.utils import HIGHLIGHT_ENTITIES_SESSION_KEY
+from geniza.common.utils import (
+    HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY,
+    HIGHLIGHT_ENTITIES_SESSION_KEY,
+)
 from geniza.common.views import SolrDownError
 from geniza.corpus.admin import (
     DateAfterListFilter,
@@ -31,7 +34,6 @@ from geniza.corpus.admin import (
     DocumentForm,
     DocumentTextBlockInline,
     DocumentTypeAdmin,
-    EntityHighlightingListFilter,
     FragmentAdmin,
     FragmentTextBlockInline,
     HasTranscriptionListFilter,
@@ -695,37 +697,90 @@ class TestFragmentAdmin:
         assert str(fragment.last_modified) in content
 
 
-class TestEntityHighlightingListFilter:
+class TestEntityHighlightingToggle:
     def test_toggle(self, admin_client, document):
         url = reverse("admin:corpus_document_changelist")
-        # on by default
+        # on by default; button offers to turn it off
         response = admin_client.get(url)
         assert response.status_code == 200
-        assertContains(response, "named entity highlighting")
+        assertContains(response, "Named entities off")
+        assertContains(response, 'href="?highlight=off"')
+        assertNotContains(response, "named entity highlighting</h3>")
         assert admin_client.session.get(HIGHLIGHT_ENTITIES_SESSION_KEY, True)
-        # turning off stores the preference in session; documents not filtered
-        response = admin_client.get(url, {"highlight": "off"})
+        # turning off stores the preference in session and redirects
+        # without the toggle parameter, keeping other parameters
+        response = admin_client.get(url, {"highlight": "off", "q": "test"})
+        assert response.status_code == 302
+        assert response.url == url + "?q=test"
+        assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is False
+        # preference persists; button now offers to turn it on and preserves filters
+        response = admin_client.get(url, {"q": "test"})
         assert response.status_code == 200
+        assertContains(response, "Named entities on")
+        assertContains(response, 'href="?q=test&amp;highlight=on"')
         assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is False
-        assert document in response.context["cl"].queryset
-        # preference persists without the parameter
-        admin_client.get(url)
-        assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is False
-        # turn back on
-        admin_client.get(url, {"highlight": "on"})
+        # turn back on; clears any per-document settings
+        session = admin_client.session
+        session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] = {str(document.pk): False}
+        session.save()
+        response = admin_client.get(url, {"highlight": "on"})
+        assert response.status_code == 302
+        assert response.url == url
         assert admin_client.session[HIGHLIGHT_ENTITIES_SESSION_KEY] is True
+        assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in admin_client.session
 
-    def test_choices(self):
-        request = RequestFactory().get("/")
-        request.user = Mock(is_authenticated=True)
-        request.session = {HIGHLIGHT_ENTITIES_SESSION_KEY: False}
-        list_filter = EntityHighlightingListFilter(request, {}, Document, DocumentAdmin)
-        changelist = Mock(get_query_string=lambda params: params)
-        choices = list(list_filter.choices(changelist))
-        # no "All" option; current setting selected
-        assert [c["display"] for c in choices] == ["On", "Off"]
-        assert [c["selected"] for c in choices] == [False, True]
-        assert list_filter.queryset(request, "qs") == "qs"
+    def test_invalid_value(self, admin_client):
+        url = reverse("admin:corpus_document_changelist")
+        response = admin_client.get(url, {"highlight": "bogus"})
+        assert response.status_code == 302
+        assert HIGHLIGHT_ENTITIES_SESSION_KEY not in admin_client.session
+
+
+class TestDescriptionEntityEditor:
+    def test_change_form(self, admin_client, document, join):
+        document.description_en = "Letter from Yosef to <i>Fustat</i>."
+        document.ner_tags = [
+            {"tag": "PER", "start": 12, "end": 17},
+            {"tag": "LOC", "start": 24, "end": 30},
+        ]
+        document.save()
+        url = reverse("admin:corpus_document_change", args=[document.pk])
+        # highlighting on by default: rich text box with entities marked,
+        # text escaped; the textarea is still the form field
+        response = admin_client.get(url)
+        assertContains(
+            response,
+            '<div class="entity-editor" data-textarea="id_description_en"',
+        )
+        assertContains(response, '<mark class="entity-per">Yosef</mark>')
+        assertContains(
+            response, '&lt;i&gt;<mark class="entity-loc">Fustat</mark>&lt;/i&gt;'
+        )
+        assertContains(response, 'name="description_en"')
+        # translation tab classes kept on the textarea
+        assertContains(response, "mt-field-description-en")
+        # turned off for this document only: text box without highlights
+        admin_client.post(
+            reverse("common:toggle-entity-highlighting"),
+            {"highlight": "off", "document": document.pk, "next": "/"},
+        )
+        response = admin_client.get(url)
+        assertContains(response, 'class="entity-editor"')
+        assertNotContains(response, '<mark class="entity-per">')
+        # still highlighted for other documents
+        join.description_en = "Letter from Yosef."
+        join.ner_tags = [{"tag": "PER", "start": 12, "end": 17}]
+        join.save()
+        response = admin_client.get(
+            reverse("admin:corpus_document_change", args=[join.pk])
+        )
+        assertContains(response, '<mark class="entity-per">Yosef</mark>')
+
+    def test_add_form(self, admin_client):
+        response = admin_client.get(reverse("admin:corpus_document_add"))
+        assert response.status_code == 200
+        assertContains(response, 'class="entity-editor"')
+        assertNotContains(response, "<mark")
 
 
 class TestHasTranscriptionListFilter:

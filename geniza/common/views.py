@@ -1,6 +1,12 @@
 from dal import autocomplete
+from django.contrib.auth.decorators import permission_required
+from django.http import HttpResponseRedirect
 from django.shortcuts import render
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
 from taggit.models import Tag
+
+from geniza.common.utils import set_document_highlight_entities
 
 
 class TagAutocompleteView(autocomplete.Select2QuerySetView):
@@ -41,6 +47,26 @@ def language_switcher(request):
             "current_path": current_path,
         },
     )
+
+
+@require_POST
+@permission_required("corpus.change_document")
+def toggle_entity_highlighting(request):
+    """Turn named entity highlighting on or off for a single document
+    (``document`` parameter, its id) in the current user's session
+    (``highlight`` parameter, "on" or "off"), then redirect back to the
+    ``next`` url if it is safe, or the home page otherwise."""
+    value = request.POST.get("highlight")
+    document_id = request.POST.get("document", "")
+    if value in ("on", "off") and document_id.isdigit():
+        set_document_highlight_entities(request, int(document_id), value == "on")
+    next_url = request.POST.get("next")
+    if not url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        next_url = "/"
+    # 303 so the browser (and Turbo) follows the redirect with a GET
+    return HttpResponseRedirect(next_url, status=303)
 
 
 class SolrDownError(Exception):

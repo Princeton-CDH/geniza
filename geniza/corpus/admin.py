@@ -29,6 +29,7 @@ from geniza.common.admin import (
     custom_empty_field_list_filter,
 )
 from geniza.common.utils import (
+    HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY,
     HIGHLIGHT_ENTITIES_SESSION_KEY,
     highlight_entities_enabled,
 )
@@ -38,6 +39,7 @@ from geniza.corpus.forms import (
     DocumentEventWidgetWrapper,
     DocumentPersonForm,
     DocumentPlaceForm,
+    EntityHighlightTextarea,
 )
 from geniza.corpus.metadata_export import AdminDocumentExporter, AdminFragmentExporter
 from geniza.corpus.models import (
@@ -223,43 +225,6 @@ class DocumentForm(forms.ModelForm):
             raise ValidationError(
                 "The same language cannot be both primary and secondary."
             )
-
-
-class EntityHighlightingListFilter(admin.SimpleListFilter):
-    """List filter used as a toggle for named entity highlighting in document
-    descriptions and transcriptions. Does not filter the queryset; the
-    selected value is stored in the user's session."""
-
-    title = "named entity highlighting"
-    parameter_name = "highlight"
-
-    def __init__(self, request, params, model, model_admin):
-        super().__init__(request, params, model, model_admin)
-        if self.value() in ("on", "off"):
-            request.session[HIGHLIGHT_ENTITIES_SESSION_KEY] = self.value() == "on"
-        self.enabled = highlight_entities_enabled(request)
-
-    def lookups(self, request, model_admin):
-        return (
-            ("on", "On"),
-            ("off", "Off"),
-        )
-
-    def queryset(self, request, queryset):
-        # toggle only; never filters documents
-        return queryset
-
-    def choices(self, changelist):
-        # no "All" option; selection reflects the current setting
-        current = "on" if self.enabled else "off"
-        for lookup, title in self.lookup_choices:
-            yield {
-                "selected": lookup == current,
-                "query_string": changelist.get_query_string(
-                    {self.parameter_name: lookup}
-                ),
-                "display": title,
-            }
 
 
 class HasTranscriptionListFilter(admin.SimpleListFilter):
@@ -603,7 +568,6 @@ class DocumentAdmin(
         return "The authors selected below will appear in the citation at the bottom of the public document page."
 
     list_filter = (
-        EntityHighlightingListFilter,
         "doctype",
         HasTranscriptionListFilter,
         HasTranslationListFilter,
@@ -726,7 +690,20 @@ class DocumentAdmin(
             )
         }
         kwargs.update({"help_texts": help_texts})
-        return super().get_form(request, obj, **kwargs)
+        form = super().get_form(request, obj, **kwargs)
+        # English description: rich text box with named entities highlighted,
+        # when entity highlighting is on for this document
+        field = form.base_fields.get("description_en")
+        if field is not None:
+            show_entities = obj is not None and highlight_entities_enabled(
+                request, obj.pk
+            )
+            field.widget = EntityHighlightTextarea(
+                # keep the attributes (e.g. classes for translation tabs)
+                attrs=field.widget.attrs,
+                segments=obj.description_segments if show_entities else None,
+            )
+        return form
 
     def get_queryset(self, request):
         return (
@@ -880,6 +857,36 @@ class DocumentAdmin(
         queryset = queryset or self.get_queryset(request)
         exporter = AdminDocumentExporter(queryset=queryset, progress=False)
         return exporter.http_export_data_csv()
+
+    #: query parameter used by the named entity highlighting toggle button
+    highlight_param = "highlight"
+
+    def changelist_view(self, request, extra_context=None):
+        """Handle the named entity highlighting toggle button: store the
+        requested setting in the user's session, then redirect to the
+        changelist without the toggle parameter (it is not a list filter)."""
+        if self.highlight_param in request.GET:
+            value = request.GET[self.highlight_param]
+            if value in ("on", "off"):
+                # default for all documents; clears any per-document
+                # settings made with the switch on document pages
+                request.session[HIGHLIGHT_ENTITIES_SESSION_KEY] = value == "on"
+                request.session.pop(HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY, None)
+            params = request.GET.copy()
+            del params[self.highlight_param]
+            query = params.urlencode()
+            return HttpResponseRedirect(request.path + ("?%s" % query if query else ""))
+
+        # link for the toggle button: current filters plus the opposite setting
+        enabled = highlight_entities_enabled(request)
+        params = request.GET.copy()
+        params[self.highlight_param] = "off" if enabled else "on"
+        extra_context = {
+            **(extra_context or {}),
+            "highlight_entities_on": enabled,
+            "highlight_toggle_url": "?%s" % params.urlencode(),
+        }
+        return super().changelist_view(request, extra_context=extra_context)
 
     def get_urls(self):
         """Return admin urls; adds a custom URL for exporting all documents

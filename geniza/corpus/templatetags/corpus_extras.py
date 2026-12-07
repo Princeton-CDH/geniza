@@ -8,10 +8,20 @@ from django.utils.safestring import mark_safe
 from django.utils.translation import get_language
 from piffle.image import IIIFImageClientException
 
-from geniza.common.utils import absolutize_url
+from geniza.common.utils import absolutize_url, highlight_entities_enabled
 from geniza.footnotes.models import Footnote
 
 register = template.Library()
+
+
+@register.simple_tag(takes_context=True)
+def highlight_entities(context, document):
+    """Whether named entity highlighting is on for this document, for the
+    current user: ``{% highlight_entities document as highlight %}``"""
+    request = context.get("request")
+    if request is None or document is None:
+        return False
+    return highlight_entities_enabled(request, document.pk)
 
 
 @register.filter
