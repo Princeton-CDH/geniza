@@ -31,11 +31,15 @@ from geniza.common.metadata_export import Exporter, LogEntryExporter, TagExporte
 from geniza.common.middleware import PublicLocaleMiddleware
 from geniza.common.models import UserProfile
 from geniza.common.utils import (
+    HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY,
+    HIGHLIGHT_ENTITIES_SESSION_KEY,
     Echo,
     Timer,
     Timerable,
     absolutize_url,
     custom_tag_string,
+    highlight_entities_enabled,
+    set_document_highlight_entities,
 )
 from geniza.common.views import TagAutocompleteView
 from geniza.corpus.models import Document
@@ -594,3 +598,113 @@ def test_language_switcher(client):
     # should translate the url passed via current_path query param
     assert response.status_code == 200
     assertContains(response, 'href="/ar/documents/100/"')
+
+
+@pytest.mark.django_db
+class TestToggleEntityHighlighting:
+    @property
+    def url(self):
+        return reverse("common:toggle-entity-highlighting")
+
+    def test_toggle_single_document(self, admin_client):
+        response = admin_client.post(
+            self.url, {"highlight": "off", "document": "1", "page": "document"}
+        )
+        assert response.status_code == 303
+        assert response.url == "/en/documents/1/"
+        session = admin_client.session
+        # override for this document only; default unchanged
+        assert session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {"1": False}
+        assert HIGHLIGHT_ENTITIES_SESSION_KEY not in session
+        # turning back on matches the default, so the override is removed
+        admin_client.post(self.url, {"highlight": "on", "document": "1"})
+        assert admin_client.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {}
+
+    def test_invalid_params(self, admin_client):
+        for data in (
+            {"highlight": "off"},
+            {"highlight": "off", "document": "x"},
+            {"highlight": "bogus", "document": "1"},
+        ):
+            response = admin_client.post(self.url, data)
+            assert response.status_code == 303
+        assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in admin_client.session
+
+    @pytest.mark.parametrize(
+        "data,expected",
+        [
+            ({"page": "document-scholarship"}, "/en/documents/1/scholarship/"),
+            ({"page": "related-documents"}, "/en/documents/1/related/"),
+            (
+                {"page": "document-transcribe", "source": "5"},
+                "/en/documents/1/transcribe/5/",
+            ),
+            (
+                {"page": "document-translate", "source": "5"},
+                "/en/documents/1/translate/5/",
+            ),
+            # missing or invalid source id: document page
+            ({"page": "document-transcribe"}, "/en/documents/1/"),
+            ({"page": "document-transcribe", "source": "x"}, "/en/documents/1/"),
+            # unknown page: document page
+            ({"page": "admin:index"}, "/en/documents/1/"),
+            ({}, "/en/documents/1/"),
+        ],
+    )
+    def test_redirect(self, admin_client, data, expected):
+        response = admin_client.post(
+            self.url, {"highlight": "off", "document": "1", **data}
+        )
+        assert response.url == expected
+
+    def test_no_open_redirect(self, admin_client):
+        # urls from the request are never used for the redirect
+        for data in (
+            {"document": "1", "next": "https://example.com/"},
+            {"document": "1", "page": "https://example.com/"},
+            {"document": "1", "page": "//example.com"},
+            {"document": "https://example.com/"},
+        ):
+            response = admin_client.post(self.url, {"highlight": "off", **data})
+            assert "example.com" not in response.url
+
+    def test_get_not_allowed(self, admin_client):
+        assert admin_client.get(self.url).status_code == 405
+
+    def test_permission_required(self, client):
+        response = client.post(self.url, {"highlight": "off", "document": "1"})
+        # redirected to login; session not changed
+        assert response.status_code == 302
+        assert HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY not in client.session
+
+
+class TestHighlightEntitiesEnabled:
+    def make_request(self, session, authenticated=True):
+        request = RequestFactory().get("/")
+        request.user = Mock(is_authenticated=authenticated)
+        request.session = session
+        return request
+
+    def test_anonymous(self):
+        assert not highlight_entities_enabled(self.make_request({}, False), 1)
+
+    def test_default_and_override(self):
+        request = self.make_request({})
+        assert highlight_entities_enabled(request)
+        assert highlight_entities_enabled(request, 1)
+        request = self.make_request(
+            {
+                HIGHLIGHT_ENTITIES_SESSION_KEY: False,
+                HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY: {"1": True},
+            }
+        )
+        assert not highlight_entities_enabled(request)
+        assert highlight_entities_enabled(request, 1)
+        assert not highlight_entities_enabled(request, 2)
+
+    def test_set_document_highlight_entities(self):
+        request = self.make_request({HIGHLIGHT_ENTITIES_SESSION_KEY: False})
+        set_document_highlight_entities(request, 5, True)
+        assert request.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {"5": True}
+        set_document_highlight_entities(request, 5, False)
+        assert request.session[HIGHLIGHT_ENTITIES_DOCUMENTS_SESSION_KEY] == {}

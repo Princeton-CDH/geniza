@@ -652,6 +652,36 @@ class DocumentPlaceForm(forms.ModelForm):
         }
 
 
+class EntityHighlightTextarea(forms.Textarea):
+    """Textarea with an editable rich text box that shows named entities
+    highlighted in the text. The textarea stays the form field: the rich text
+    box is shown in its place by admin javascript, and copies its plain text
+    back into the textarea on every change, so the saved text is exactly what
+    was typed. Without javascript (or browser support), the plain textarea
+    is shown instead.
+
+    :param segments: list of ``(text, tag)`` for the current text, as from
+        :attr:`~geniza.corpus.models.Document.description_segments`; tag is
+        None for text that is not a named entity. Ignored if the field value
+        does not match (e.g. when redisplaying a form with errors).
+    """
+
+    template_name = "admin/corpus/widgets/entity_highlight_textarea.html"
+
+    def __init__(self, attrs=None, segments=None):
+        super().__init__(attrs)
+        self.segments = segments or []
+
+    def get_context(self, name, value, attrs):
+        context = super().get_context(name, value, attrs)
+        value = context["widget"]["value"] or ""
+        segments = self.segments
+        if "".join(text for text, _ in segments) != value:
+            segments = [(value, None)] if value else []
+        context["widget"]["segments"] = segments
+        return context
+
+
 class DocumentEventWidgetWrapper(RelatedFieldWidgetWrapper):
     """Override of RelatedFieldWidgetWrapper to insert custom url params into
     'add new object' link"""

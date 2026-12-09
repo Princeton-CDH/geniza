@@ -49,6 +49,7 @@ from geniza.common.utils import absolutize_url
 from geniza.corpus.annotation_utils import document_id_from_manifest_uri
 from geniza.corpus.dates import DocumentDateMixin, PartialDate, standard_date_display
 from geniza.corpus.iiif_utils import GenizaManifestImporter, get_iiif_string
+from geniza.corpus.ner import realign_tags
 from geniza.corpus.solr_queryset import DocumentSolrQuerySet
 from geniza.footnotes.models import Creator, Footnote
 
@@ -649,6 +650,12 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         help_text="Override default shelfmark display, e.g. to indicate a range of shelfmarks.",
     )
     description = models.TextField(blank=True)
+    ner_tags = models.JSONField(
+        blank=True,
+        null=True,
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
+    )
     doctype = models.ForeignKey(
         DocumentType,
         blank=True,
@@ -747,7 +754,46 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
                 desc = re.sub(r"[\xa0 ]+", " ", desc)
                 setattr(self, "description_%s" % lang_code, desc)
 
+        # keep named entity tags in sync with the description
+        if self.update_ner_tags(kwargs.get("update_fields")) and kwargs.get(
+            "update_fields"
+        ):
+            kwargs["update_fields"] = {*kwargs["update_fields"], "ner_tags"}
+
         super().save(*args, **kwargs)
+
+    def update_ner_tags(self, update_fields=None):
+        """If the English description differs from the saved version, update
+        offsets in :attr:`ner_tags` to match. Does not save; returns True if
+        tags were changed. Tags that have also been changed are left as is."""
+        if not self.pk or not self.ner_tags:
+            return False
+        # description is not being saved
+        if update_fields is not None and not {"description", "description_en"} & set(
+            update_fields
+        ):
+            return False
+        # compare with the database, since the saved tags refer to that text
+        saved = (
+            Document.objects.filter(pk=self.pk)
+            .values_list("description_en", "ner_tags")
+            .first()
+        )
+        if not saved:
+            return False
+        old_text, old_tags = saved[0] or "", saved[1]
+        new_text = self.description_en or ""
+        if old_text == new_text or old_tags != self.ner_tags:
+            return False
+        self.ner_tags = realign_tags(old_text, new_text, old_tags)
+        # clear cached properties based on the previous tags
+        for name in (
+            "merged_ner_tags",
+            "marked_description_html",
+            "description_segments",
+        ):
+            self.__dict__.pop(name, None)
+        return self.ner_tags != old_tags
 
     # NOTE: inherits clean() method from DocumentDateMixin
     # make sure to call super().clean() if extending!
@@ -882,6 +928,85 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
             f"{long_name}. {available} {at_pgp} {permalink} (accessed {today})."
         )
 
+    #: named entity tags in :attr:`ner_tags` to highlight
+    ENTITY_TAGS = ("PER", "LOC")
+    #: text between two person entities that are parts of one name ("b." for
+    #: ben/ibn or "bt." for bat/bint, e.g. Yosef b. Kulayb)
+    PATRONYMIC_RE = re.compile(r"\s+bt?\.\s*")
+
+    @cached_property
+    def merged_ner_tags(self):
+        """Entities from :attr:`ner_tags` to highlight in the English
+        description, as a list of (tag, start, end) in order. Only includes
+        :attr:`ENTITY_TAGS`, without invalid or overlapping offsets; PER
+        entities separated only by "b." or "bt." are merged into one."""
+        text = self.description_en or ""
+        entities = []
+        position = 0
+        for entity in sorted(self.ner_tags or [], key=lambda e: e["start"]):
+            tag, start, end = entity["tag"], entity["start"], entity["end"]
+            if tag not in self.ENTITY_TAGS or not position <= start < end <= len(text):
+                continue
+            if (
+                entities
+                and tag == entities[-1][0] == "PER"
+                and self.PATRONYMIC_RE.fullmatch(text, position, start)
+            ):
+                # extend the previous entity, including the text between
+                entities[-1] = (tag, entities[-1][1], end)
+            else:
+                entities.append((tag, start, end))
+            position = end
+        return entities
+
+    @cached_property
+    def description_segments(self):
+        """English description split into segments for the admin editor,
+        as a list of ``(text, tag)``; tag is the entity tag (e.g. "PER") for
+        named entities in :attr:`merged_ner_tags`, None for other text. The
+        text of all segments joined is the description, unchanged."""
+        text = self.description_en or ""
+        segments = []
+        position = 0
+        for tag, start, end in self.merged_ner_tags:
+            if position < start:
+                segments.append((text[position:start], None))
+            segments.append((text[start:end], tag))
+            position = end
+        if position < len(text):
+            segments.append((text[position:], None))
+        return segments
+
+    @cached_property
+    def marked_description_html(self):
+        """English description with named entities from :attr:`ner_tags`
+        overlaid, as HTML for display. Entities in :attr:`ENTITY_TAGS` are
+        wrapped in ``<mark class="entity-<tag>">`` (e.g. ``entity-per``); other
+        tags, and any with invalid or overlapping offsets, are skipped. People
+        separated only by "b." or "bt." are marked as a single entity.
+        Offsets count unicode characters; the end offset is exclusive."""
+        # NOTE: use the English field explicitly; with modeltranslation,
+        # description depends on the active language
+        text = self.description_en
+        if not text or not self.ner_tags:
+            return ""
+        # text is not escaped, matching how description is rendered
+        # (descriptions may contain inline HTML such as <b> and <em>)
+        parts = []
+        position = 0
+        for tag, start, end in self.merged_ner_tags:
+            parts.append(text[position:start])
+            # if an entity includes inline HTML tags, only mark the text
+            # around them, so that marks are not improperly nested
+            for segment in re.split(r"(</?[A-Za-z][^<>]*>)", text[start:end]):
+                if not segment.strip() or re.match(r"</?[A-Za-z]", segment):
+                    parts.append(segment)
+                else:
+                    parts.append(f'<mark class="entity-{tag.lower()}">{segment}</mark>')
+            position = end
+        parts.append(text[position:])
+        return "".join(parts)
+
     @property
     def description_translations(self):
         """list of dictionaries of translated descriptions, with one dict per
@@ -890,11 +1015,21 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
             [{'lang': 'he', 'content': 'he description'},
              {'lang': 'en', 'content': 'en description'}]
         """
+        return self.get_description_translations()
+
+    def get_description_translations(self, marked=False):
+        """list of dictionaries of translated descriptions, as in
+        :attr:`description_translations`. When ``marked`` is True, the
+        English description is replaced by :attr:`marked_description_html`
+        when available (e.g. for authenticated users)."""
         descriptions = []
         # check all languages we have configured
         for lang, _ in settings.LANGUAGES:
             field_name = f"description_{lang}"
             content = getattr(self, field_name, "")
+            # use the NER-marked description for English when available
+            if marked and lang == "en" and self.marked_description_html:
+                content = self.marked_description_html
             # only include if it has content in this language
             if content and content.strip():
                 descriptions.append({"lang": lang, "content": content})

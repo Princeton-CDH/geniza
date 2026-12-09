@@ -1,0 +1,6 @@
+{# textarea is the form field; the rich text box is shown in its place by admin.js #}
+<div class="entity-editor-wrapper">
+    {% include "django/forms/widgets/textarea.html" %}
+    {# NOTE: no whitespace inside the editor; its text content is the field value #}
+    <div class="entity-editor" data-textarea="{{ widget.attrs.id }}" role="textbox" aria-multiline="true" hidden>{% for text, tag in widget.segments %}{% if tag %}<mark class="entity-{{ tag|lower }}">{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}</div>
+</div>

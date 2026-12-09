@@ -479,6 +479,20 @@ class TestFootnote:
         del digital_edition.content_html
         assert digital_edition.content_html == {}
 
+    def test_marked_content_html(self, annotation):
+        canvas_uri = annotation.content["target"]["source"]["id"]
+        annotation.content["body"] = [{"value": "Letter from Musa"}]
+        annotation.save()
+        start = annotation.content_json.index("Musa")
+        annotation.ner_tags = [{"tag": "PER", "start": start, "end": start + 4}]
+        annotation.save()
+        digital_edition = annotation.footnote
+        assert digital_edition.marked_content_html[canvas_uri] == [
+            'Letter from <mark class="entity-per">Musa</mark>'
+        ]
+        # unmarked content is unchanged
+        assert digital_edition.content_html[canvas_uri] == ["Letter from Musa"]
+
     def test_content_text(self, annotation):
         assert annotation.footnote.content_text == strip_tags(annotation.body_content)
 

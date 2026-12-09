@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import re
 import uuid
 from collections import defaultdict
@@ -15,6 +16,109 @@ from django.urls import reverse
 from geniza.common.models import TrackChangesModel
 from geniza.common.utils import absolutize_url
 from geniza.corpus.annotation_utils import document_id_from_manifest_uri
+from geniza.corpus.ner import realign_tags
+
+logger = logging.getLogger(__name__)
+
+#: named entity types highlighted in marked annotation content, mapped to
+#: private-use sentinel characters used while converting to HTML
+ENTITY_SENTINELS = {"PER": "", "LOC": ""}
+#: sentinel marking the end of an entity
+ENTITY_END = ""
+SENTINEL_RE = re.compile("[-]")
+#: entity tags added by the NER model to annotation body html
+ENTITY_TAG_RE = re.compile(r"<(/?)(PER|LOC|ORG|MISC)>")
+
+
+def _sentinels_to_html(html):
+    """Replace entity sentinels in html with ``<mark class="entity-<type>">``
+    elements. Sentinels within html tags are dropped; entities spanning html
+    tags are closed before and reopened after the tag, so output stays
+    well-formed."""
+    classes = {s: f"entity-{t.lower()}" for t, s in ENTITY_SENTINELS.items()}
+    output = []
+    current = None  # entity class currently open (logically)
+    mark_open = False  # whether a <mark> is currently emitted
+    for segment in re.split(r"(<[^>]*>)", html):
+        if segment.startswith("<"):
+            if mark_open:
+                output.append("</mark>")
+                mark_open = False
+            output.append(SENTINEL_RE.sub("", segment))
+            continue
+        for char in segment:
+            if char in classes:
+                if mark_open:
+                    output.append("</mark>")
+                    mark_open = False
+                current = classes[char]
+            elif char == ENTITY_END:
+                if mark_open:
+                    output.append("</mark>")
+                    mark_open = False
+                current = None
+            elif SENTINEL_RE.match(char):
+                continue
+            else:
+                # open mark lazily so empty marks are never emitted
+                if current and not mark_open:
+                    output.append(f'<mark class="{current}">')
+                    mark_open = True
+                output.append(char)
+    if mark_open:
+        output.append("</mark>")
+    return "".join(output)
+
+
+def marked_content_html(marked_content):
+    """Convert NER output for an annotation (the annotation JSON, with entity
+    tags such as ``<PER>`` and ``<LOC>`` in the body html) to the annotation
+    body HTML, with PER and LOC entities wrapped in
+    ``<mark class="entity-per">`` / ``<mark class="entity-loc">``; other
+    entity tags are dropped, keeping their text. Returns None if content
+    cannot be parsed."""
+    try:
+        html = json.loads(marked_content)["body"][0]["value"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+    def entity_sentinel(match):
+        if match.group(2) not in ENTITY_SENTINELS:
+            return ""
+        return ENTITY_END if match.group(1) else ENTITY_SENTINELS[match.group(2)]
+
+    # replace entity tags with sentinels so they are not treated as html tags
+    return _sentinels_to_html(ENTITY_TAG_RE.sub(entity_sentinel, html))
+
+
+def overlay_ner_tags(text, ner_tags):
+    """Insert named entity tags (e.g. ``<PER>...</PER>``) into text, from a
+    list of dictionaries with tag and start and end character offsets (end
+    exclusive). Tags with invalid or overlapping offsets are skipped."""
+    parts = []
+    position = 0
+
+    def start(entity):
+        value = entity.get("start") if isinstance(entity, dict) else None
+        return value if type(value) is int else -1
+
+    for entity in sorted(ner_tags, key=start):
+        try:
+            tag, start, end = entity["tag"], entity["start"], entity["end"]
+        except (KeyError, TypeError):
+            continue
+        if (
+            not isinstance(tag, str)
+            or not re.fullmatch(r"[A-Z]+", tag)
+            or type(start) is not int
+            or type(end) is not int
+            or not position <= start < end <= len(text)
+        ):
+            continue
+        parts.extend([text[position:start], f"<{tag}>", text[start:end], f"</{tag}>"])
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
 
 
 def annotations_to_list(annotations, uri):
@@ -85,6 +189,15 @@ class Annotation(TrackChangesModel):
     #: to others in the same block or canvas; and "textGranularity", which indicates whether this
     #: is a block- or line-level annotation
     content = models.JSONField()
+    #: named entity tags in the annotation content, as a list of dictionaries
+    #: with tag and start and end character offsets (end exclusive), e.g.
+    #: ``[{"tag": "PER", "start": 217, "end": 228}]``
+    ner_tags = models.JSONField(
+        blank=True,
+        null=True,
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
+    )
     #: optional canonical identifier, for annotations imported from another source
     canonical = models.CharField(max_length=255, blank=True)
     #: uri of annotation when imported from another copy (optional)
@@ -164,10 +277,69 @@ class Annotation(TrackChangesModel):
         except IndexError:
             pass
 
+    @staticmethod
+    def to_json(content):
+        """serialize annotation content as JSON text, as for :attr:`content_json`"""
+        # sort keys so that text does not depend on the order of keys, which
+        # differs between edited content and content loaded from the database
+        return json.dumps(content, ensure_ascii=False, sort_keys=True)
+
+    @property
+    def content_json(self):
+        """annotation :attr:`content` as JSON text; offsets in
+        :attr:`ner_tags` refer to this text"""
+        return self.to_json(self.content)
+
+    @cached_property
+    def ner_marked_content(self):
+        """annotation content as JSON text, with named entities from
+        :attr:`ner_tags` marked up as XML tags (e.g. ``<PER>...</PER>``);
+        None if there are no NER tags"""
+        if self.ner_tags is None:
+            return None
+        return overlay_ner_tags(self.content_json, self.ner_tags)
+
+    @cached_property
+    def marked_body_content(self):
+        """annotation body content with named entities from :attr:`ner_tags`
+        highlighted; falls back to :attr:`body_content` when there are no
+        tags or the marked content cannot be parsed"""
+        marked = self.ner_marked_content
+        if marked:
+            html = marked_content_html(marked)
+            if html is None:
+                logger.warning(
+                    "Could not parse marked content for annotation %s", self.pk
+                )
+            # NER output may normalize whitespace; only use it if the text
+            # otherwise matches the current transcription
+            elif self._strip_ws(re.sub(r"</?mark[^>]*>", "", html)) == self._strip_ws(
+                self.body_content or ""
+            ):
+                return html
+        return self.body_content
+
+    @staticmethod
+    def _strip_ws(html):
+        """remove whitespace (including non-breaking spaces) for comparison"""
+        return re.sub(r"\s|\xa0|&nbsp;", "", html)
+
     @cached_property
     def block_content_html(self):
         """convenience method to get HTML content, including label and any associated lines,
         of a block-level annotation, as a list of HTML strings"""
+        return self.get_block_content_html()
+
+    @cached_property
+    def marked_block_content_html(self):
+        """:attr:`block_content_html` with named entities highlighted"""
+        return self.get_block_content_html(marked=True)
+
+    def get_block_content_html(self, marked=False):
+        """HTML content of a block-level annotation as in
+        :attr:`block_content_html`; when ``marked`` is True, uses
+        :attr:`marked_body_content` to highlight named entities"""
+        body_attr = "marked_body_content" if marked else "body_content"
         content = []
         if self.label:
             content.append(f"<h3>{self.label}</h3>")
@@ -175,10 +347,10 @@ class Annotation(TrackChangesModel):
             # if this block annotation has separate line annotations, serialize as ordered list
             content.append("<ol>")
             for l in self.lines.all().order_by("content__schema:position"):
-                content.append(f"<li>{l.body_content}</li>")
+                content.append(f"<li>{getattr(l, body_attr)}</li>")
             content.append("</ol>")
-        elif self.body_content:
-            content.append(self.body_content)
+        elif getattr(self, body_attr):
+            content.append(getattr(self, body_attr))
         return content
 
     @cached_property
@@ -186,6 +358,42 @@ class Annotation(TrackChangesModel):
         """cached property to indicate whether or not this is a block-level
         annotation with line-level children"""
         return self.lines.exists()
+
+    def save(self, *args, **kwargs):
+        """Save annotation; if content has changed, updates offsets in
+        :attr:`ner_tags` to match"""
+        update_fields = kwargs.get("update_fields")
+        if self.update_ner_tags(update_fields) and update_fields is not None:
+            kwargs["update_fields"] = {*update_fields, "ner_tags"}
+        super().save(*args, **kwargs)
+
+    def update_ner_tags(self, update_fields=None):
+        """If annotation content differs from the saved version, update
+        offsets in :attr:`ner_tags` to match. Does not save; returns True if
+        tags were changed. Tags that have also been changed are left as is."""
+        if not self.ner_tags or self._state.adding:
+            return False
+        # content is not being saved
+        if update_fields is not None and "content" not in update_fields:
+            return False
+        # compare with the database, since the saved tags refer to that content
+        # (content may be changed in place, so changes can't be tracked)
+        saved = (
+            Annotation.objects.filter(pk=self.pk)
+            .values_list("content", "ner_tags")
+            .first()
+        )
+        if not saved:
+            return False
+        old_content, old_tags = saved
+        old_text, new_text = self.to_json(old_content), self.content_json
+        if old_text == new_text or old_tags != self.ner_tags:
+            return False
+        self.ner_tags = realign_tags(old_text, new_text, old_tags)
+        # clear cached properties based on the previous tags or content
+        for name in ("ner_marked_content", "marked_body_content", "body_content"):
+            self.__dict__.pop(name, None)
+        return self.ner_tags != old_tags
 
     def set_content(self, data):
         """Set or update annotation content and model fields.

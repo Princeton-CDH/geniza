@@ -1,4 +1,5 @@
 import datetime
+import re
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -1788,6 +1789,153 @@ class TestDocument:
         )
         assert ar_entry is not None
         assert ar_entry["content"] == document.description_ar
+
+    def test_description_segments(self):
+        text = "Letter from Yosef b. Kulayb to Fustat."
+        document = Document(
+            description_en=text,
+            ner_tags=[
+                {"tag": "PER", "start": 12, "end": 17},
+                {"tag": "PER", "start": 21, "end": 27},
+                {"tag": "MISC", "start": 0, "end": 6},
+                {"tag": "LOC", "start": 31, "end": 37},
+            ],
+        )
+        # MISC skipped; patronymic people merged; joined text unchanged
+        assert document.description_segments == [
+            ("Letter from ", None),
+            ("Yosef b. Kulayb", "PER"),
+            (" to ", None),
+            ("Fustat", "LOC"),
+            (".", None),
+        ]
+        assert "".join(t for t, _ in document.description_segments) == text
+        assert Document(description_en="").description_segments == []
+        assert Document(description_en="plain", ner_tags=[]).description_segments == [
+            ("plain", None)
+        ]
+
+    def test_marked_description_html(self):
+        text = "Letter from Abū Zikrī Kohen, in Fustat <b>Recto</b>"
+        person = {"tag": "PER", "start": 12, "end": 27}
+        place = {"tag": "LOC", "start": 32, "end": 38}
+        document = Document(
+            description_en=text,
+            # should not depend on order
+            ner_tags=[place, person],
+        )
+        # entities marked by type; inline html preserved
+        marked = (
+            'Letter from <mark class="entity-per">Abū Zikrī Kohen</mark>, '
+            'in <mark class="entity-loc">Fustat</mark> <b>Recto</b>'
+        )
+        assert document.marked_description_html == marked
+        # used in place of english description when marked is requested
+        assert (
+            document.get_description_translations(marked=True)[0]["content"] == marked
+        )
+        # plain description used by default
+        assert document.description_translations[0]["content"] == text
+
+        # always applies to the english description
+        document = Document(
+            description_en=text, description_he="תיאור", ner_tags=[person, place]
+        )
+        with translation_override("he"):
+            assert document.marked_description_html == marked
+
+        # line breaks count toward offsets
+        document = Document(
+            description_en="Letter\r\nFustat",
+            ner_tags=[{"tag": "LOC", "start": 8, "end": 14}],
+        )
+        assert document.marked_description_html == (
+            'Letter\r\n<mark class="entity-loc">Fustat</mark>'
+        )
+
+        # entity with inline html: marks do not cross html tags
+        document = Document(
+            description_en="See <em>Book</em>, 1",
+            ner_tags=[{"tag": "LOC", "start": 8, "end": 17}],
+        )
+        assert document.marked_description_html == (
+            'See <em><mark class="entity-loc">Book</mark></em>, 1'
+        )
+
+        # other tags and invalid or overlapping offsets are skipped
+        document = Document(
+            description_en=text,
+            ner_tags=[
+                person,
+                {"tag": "LOC", "start": 20, "end": 30},
+                {"tag": "ORG", "start": 0, "end": 6},
+                {"tag": "MISC", "start": 32, "end": 38},
+                {"tag": "LOC", "start": 40, "end": 400},
+            ],
+        )
+        assert document.marked_description_html == text.replace(
+            "Abū Zikrī Kohen", '<mark class="entity-per">Abū Zikrī Kohen</mark>'
+        )
+
+        # no tags or no description
+        for ner_tags in [None, []]:
+            document = Document(description_en="plain", ner_tags=ner_tags)
+            assert document.marked_description_html == ""
+            assert (
+                document.get_description_translations(marked=True)[0]["content"]
+                == "plain"
+            )
+        assert Document(ner_tags=[person]).marked_description_html == ""
+
+    @pytest.mark.parametrize(
+        "marked",
+        [
+            # merged, including chains and any whitespace
+            "From [PER:Yosef b. Kulayb], Fustat",
+            "From [PER:Yosef b. Kulayb b. Musa] to [PER:Abū Zikrī]",
+            "From [PER:Yosef b.\r\nKulayb]",
+            "From [PER:Sitt bt. Yosef b. Kulayb], Fustat",
+            # not merged
+            "From [PER:Yosef] and [PER:Kulayb]",
+            "From [PER:Yosef], b. [PER:Kulayb]",
+            "From [PER:Yosef], bt. [PER:Kulayb]",
+            "From [PER:Sitt] Bt. [PER:Kulayb]",
+            "From [PER:Sitt] bt. [LOC:Fustat]",
+            "From [PER:Yosef] ibn [PER:Kulayb]",
+            "From [PER:Yosef] B. [PER:Kulayb]",
+            "From [PER:Yosef] b. [LOC:Fustat]",
+            "From [LOC:Fustat] b. [PER:Yosef]",
+            "From [LOC:Fustat] b. [LOC:Qayrawan]",
+        ],
+    )
+    def test_marked_description_html_patronymic(self, marked):
+        # brackets indicate expected marks; before merging, names within a
+        # mark are tagged separately
+        text, ner_tags, pos = "", [], 0
+        for match in re.finditer(r"\[(PER|LOC):([^]]*)\]", marked):
+            text += marked[pos : match.start()]
+            for part in re.split(r"(\s+bt?\.\s+)", match[2]):
+                if not re.search(r"\bbt?\.", part):
+                    ner_tags.append(
+                        {
+                            "tag": match[1],
+                            "start": len(text),
+                            "end": len(text) + len(part),
+                        }
+                    )
+                text += part
+            pos = match.end()
+        text += marked[pos:]
+        original_tags = [dict(tag) for tag in ner_tags]
+
+        document = Document(description_en=text, ner_tags=ner_tags)
+        assert document.marked_description_html == re.sub(
+            r"\[(PER|LOC):([^]]*)\]",
+            lambda m: f'<mark class="entity-{m[1].lower()}">{m[2]}</mark>',
+            marked,
+        )
+        # stored tags are not changed
+        assert document.ner_tags == original_tags
 
 
 def test_document_merge_with(document, join):
