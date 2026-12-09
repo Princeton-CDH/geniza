@@ -8,6 +8,8 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from geniza.annotations.management.commands.ingest_annotation_ner_tags import (
+    Command,
+    _find_in_string,
     convert_offsets,
 )
 from geniza.annotations.models import Annotation
@@ -63,6 +65,39 @@ def test_convert_offsets():
     tag = {"tag": "MISC", "start": text.index("Verso"), "end": text.index("Verso") + 5}
     converted = convert_offsets(text, [tag], new_text)
     assert new_text[converted[0]["start"] : converted[0]["end"]] == "Verso"
+
+
+def test_find_in_string():
+    text = '"x" "Verso"'
+    start = text.index("Verso")
+    # string found once: offsets shifted
+    assert _find_in_string(text, start, start + 5, '"y" "x" "Verso"') == (9, 14)
+    # string found more than once, or not at all
+    assert _find_in_string(text, start, start + 5, '"Verso" "Verso"') is None
+    assert _find_in_string(text, start, start + 5, '"x"') is None
+    # tagged text is not in a string
+    text = '"a" Verso "c"'
+    start = text.index("Verso")
+    assert _find_in_string(text, start, start + 5, text) is None
+
+
+@pytest.mark.parametrize(
+    "body,message",
+    [
+        # body value is not a string
+        ({"value": 5, "label": "Musa"}, "could not be parsed"),
+        # body text displayed differently (other entity tags are dropped)
+        ({"value": "<p>Musa <ORG>x</ORG></p>"}, "text does not match"),
+    ],
+)
+def test_parse_tags_display(anno, body, message):
+    anno.content["body"] = [body]
+    text = anno.content_json
+    tags = json.dumps(
+        [{"tag": "PER", "start": text.index("Musa"), "end": text.index("Musa") + 4}]
+    )
+    with pytest.raises(ValueError, match=message):
+        Command.parse_tags(tags, text, anno)
 
 
 def test_ingest(tmp_path, anno):

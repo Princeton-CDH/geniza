@@ -51,6 +51,16 @@ def parse(marked):
         ("From [PER:Musa] in [LOC:Fustat].", "From [PER:Musa]."),
         ("From [PER:Musa] in [LOC:Fustat].", "From [PER:Musa] in Qayrawan."),
         ("From [PER:Musa].", ""),
+        # large insertion within an entity: no longer a single entity
+        (
+            "Letter from [PER:Yosef ben Musa] to Fustat.",
+            "Letter from Yosef the merchant who travelled widely across the sea "
+            "and lands ben Musa to Fustat.",
+        ),
+        # entity moved
+        ("Letter from [PER:Musa] to Fustat.", "To Fustat, a letter from [PER:Musa]."),
+        # entity missed by alignment of revised text nearby: found again by its text
+        ("Letter from [PER:Musa] to Fustat.", "[PER:Musa] to Fustat letter from."),
     ],
 )
 def test_realign_tags(old, new):

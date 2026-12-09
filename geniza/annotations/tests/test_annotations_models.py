@@ -359,6 +359,22 @@ class TestMarkedContentHtml:
             '<li><mark class="entity-per">Sa\'d</mark></li>'
         )
 
+    def test_entity_not_closed(self):
+        # entity starting before the previous one is closed: previous one ends
+        html = marked_content_html(marked_json("<PER>Musa <LOC>Fustat</LOC>"))
+        assert html == (
+            '<mark class="entity-per">Musa </mark>'
+            '<mark class="entity-loc">Fustat</mark>'
+        )
+        # entity not closed at the end of the text
+        html = marked_content_html(marked_json("from <PER>Musa"))
+        assert html == 'from <mark class="entity-per">Musa</mark>'
+
+    def test_other_sentinel_characters(self):
+        # other characters in the range reserved for sentinels are dropped
+        html = marked_content_html(marked_json("Mu\ue0ffsa"))
+        assert html == "Musa"
+
     def test_unparseable(self):
         assert marked_content_html("not json") is None
         assert marked_content_html('{"body": []}') is None

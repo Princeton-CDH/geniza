@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from django.http.request import HttpRequest, QueryDict
+from django.test import RequestFactory
 from django.urls import reverse
 from django.utils.translation import activate, get_language
 from piffle.image import IIIFImageClient
@@ -393,3 +394,16 @@ class TestAdminExtrasTemplateTags:
 
         # should append the remaining inline at the end
         assert fieldsets_and_inlines[4] == ("i", "inline2")
+
+
+def test_highlight_entities(document):
+    request = RequestFactory().get("/")
+    request.user = Mock(is_authenticated=True)
+    request.session = {}
+    assert corpus_extras.highlight_entities({"request": request}, document) is True
+    # no request or document in context
+    assert corpus_extras.highlight_entities({}, document) is False
+    assert corpus_extras.highlight_entities({"request": request}, None) is False
+    # not logged in
+    request.user = Mock(is_authenticated=False)
+    assert corpus_extras.highlight_entities({"request": request}, document) is False

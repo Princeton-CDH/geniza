@@ -32,6 +32,15 @@ def tagged(annotation):
     return annotation
 
 
+def test_update_ner_tags_not_saved(tagged):
+    # no saved version to compare with (e.g. deleted elsewhere): no update
+    tags = list(tagged.ner_tags)
+    Annotation.objects.filter(pk=tagged.pk).delete()
+    tagged.content["body"][0]["value"] = "<p>a letter from Musa in Fustat</p>"
+    assert tagged.update_ner_tags() is False
+    assert tagged.ner_tags == tags
+
+
 def test_content_json_key_order(tagged):
     # text does not depend on the order of keys
     content = dict(reversed(list(tagged.content.items())))
