@@ -11,7 +11,7 @@ Use the same PGPID twice to remove tags from a single document, and
 
 from django.core.management.base import BaseCommand, CommandError
 
-from geniza.corpus.models import Document
+from geniza.corpus.models import DocumentNER
 
 
 class Command(BaseCommand):
@@ -35,15 +35,14 @@ class Command(BaseCommand):
                 f"Start of range ({start}) must not be greater than end ({end})"
             )
 
-        documents = Document.objects.filter(
-            pk__range=(start, end), ner_tags__isnull=False
-        )
+        # (relations support gte/lte but not range)
+        tags = DocumentNER.objects.filter(document__gte=start, document__lte=end)
         if options["dry_run"]:
-            count = documents.count()
+            count = tags.count()
         else:
-            # update directly instead of calling save, which could change
-            # other fields; tags are not indexed, so no need to reindex
-            count = documents.update(ner_tags=None)
+            # delete tags directly; documents (and their last modified dates)
+            # are not changed, and tags are not indexed, so no need to reindex
+            count, _ = tags.delete()
 
         self.stdout.write(
             self.style.SUCCESS(

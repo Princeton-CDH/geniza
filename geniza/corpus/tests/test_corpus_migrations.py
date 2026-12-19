@@ -2,6 +2,7 @@ import os
 
 import pytest
 from django.conf import settings
+from django.contrib.auth.models import Group
 
 from geniza.common.tests import TestMigrations
 
@@ -334,3 +335,38 @@ class TestDocumentCleanupNbsp(TestMigrations):
         self.document.refresh_from_db()
         assert "\xa0" not in self.document.description_en
         assert self.document.description_en == "Example with that space"
+
+
+@pytest.mark.order("second_to_last")
+@pytest.mark.django_db
+class TestMoveDocumentNerTagsToTable(TestMigrations):
+    app = "corpus"
+    migrate_from = "0054_document_ner_tags"
+    migrate_to = "0055_documentner"
+    tags = [{"tag": "LOC", "start": 10, "end": 16}]
+
+    def setUp(self):
+        # earlier migration tests may leave corpus at an older migration, and
+        # the database is flushed between tests; migrating forward to
+        # migrate_from reruns 0048, which needs the editor groups
+        for name in ["Content Editor", "Content Admin"]:
+            Group.objects.get_or_create(name=name)
+        super().setUp()
+
+    def setUpBeforeMigration(self, apps):
+        Document = apps.get_model("corpus", "Document")
+        self.tagged = Document.objects.create(
+            description_en="Letter in Fustat", ner_tags=self.tags
+        ).pk
+        self.no_entities = Document.objects.create(
+            description_en="Letter", ner_tags=[]
+        ).pk
+        self.untagged = Document.objects.create(description_en="Letter").pk
+
+    def test_tags_moved(self):
+        DocumentNER = self.apps.get_model("corpus", "DocumentNER")
+        # tags (including empty lists) moved; untagged documents have no row
+        assert dict(DocumentNER.objects.values_list("document_id", "ner_tags")) == {
+            self.tagged: self.tags,
+            self.no_entities: [],
+        }

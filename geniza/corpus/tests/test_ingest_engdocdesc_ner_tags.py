@@ -6,7 +6,7 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from geniza.corpus.models import Document
+from geniza.corpus.models import Document, DocumentNER
 
 TAGS = [{"tag": "LOC", "start": 10, "end": 16}]
 
@@ -67,7 +67,7 @@ def test_ingest(tmp_path, doc):
     ],
 )
 def test_skipped(tmp_path, doc, value):
-    Document.objects.filter(pk=doc.pk).update(ner_tags=TAGS)
+    DocumentNER.objects.create(document=doc, ner_tags=TAGS)
     out = ingest(tmp_path, [(doc.pk, value)])
     assert "Updated 0 document(s)" in out
     assert ("1 invalid" if value else "1 blank") in out

@@ -22,7 +22,7 @@ from collections import Counter
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from geniza.corpus.models import Document
+from geniza.corpus.models import Document, DocumentNER
 
 
 class Command(BaseCommand):
@@ -50,11 +50,12 @@ class Command(BaseCommand):
         documents = {
             pk: (description or "", ner_tags)
             for pk, description, ner_tags in Document.objects.values_list(
-                "pk", "description_en", "ner_tags"
+                "pk", "description_en", "ner__ner_tags"
             )
         }
 
         stats = Counter()
+        updated = []
         # save all or nothing
         with transaction.atomic():
             for pgpid, value in rows.items():
@@ -76,10 +77,17 @@ class Command(BaseCommand):
                     stats["unchanged"] += 1
                     continue
                 stats["updated"] += 1
-                if not options["dry_run"]:
-                    # update directly instead of calling save, which could change
-                    # other fields; tags are not indexed, so no need to reindex
-                    Document.objects.filter(pk=pgpid).update(ner_tags=tags)
+                updated.append(DocumentNER(document_id=pgpid, ner_tags=tags))
+            if updated and not options["dry_run"]:
+                # save tags directly; documents (and their last modified
+                # dates) are not changed, and tags are not indexed, so no
+                # need to reindex
+                DocumentNER.objects.bulk_create(
+                    updated,
+                    update_conflicts=True,
+                    unique_fields=["document"],
+                    update_fields=["ner_tags"],
+                )
 
         self.stdout.write(
             self.style.SUCCESS(

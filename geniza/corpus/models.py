@@ -17,7 +17,7 @@ from django.contrib.humanize.templatetags.humanize import ordinal
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Concat
 from django.db.models.query import Prefetch
 from django.db.models.signals import pre_delete
@@ -650,12 +650,6 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         help_text="Override default shelfmark display, e.g. to indicate a range of shelfmarks.",
     )
     description = models.TextField(blank=True)
-    ner_tags = models.JSONField(
-        blank=True,
-        null=True,
-        verbose_name="NER tags",
-        help_text="Named entity tags with start and end character offsets",
-    )
     doctype = models.ForeignKey(
         DocumentType,
         blank=True,
@@ -754,19 +748,76 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
                 desc = re.sub(r"[\xa0 ]+", " ", desc)
                 setattr(self, "description_%s" % lang_code, desc)
 
-        # keep named entity tags in sync with the description
-        if self.update_ner_tags(kwargs.get("update_fields")) and kwargs.get(
-            "update_fields"
-        ):
-            kwargs["update_fields"] = {*kwargs["update_fields"], "ner_tags"}
+        # keep named entity tags in sync with the description; tags that have
+        # been set are saved too, unless update_fields is given without them
+        update_fields = kwargs.get("update_fields")
+        realigned = self.update_ner_tags(update_fields)
+        save_tags = realigned or update_fields is None or "ner_tags" in update_fields
+        if update_fields is not None:
+            # tags are not a field of this model
+            kwargs["update_fields"] = set(update_fields) - {"ner_tags"}
 
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            # (saves nothing if update_fields is now empty)
+            super().save(*args, **kwargs)
+            if save_tags:
+                self.save_ner_tags()
+
+    #: cached properties that depend on :attr:`ner_tags`
+    NER_CACHED_PROPERTIES = (
+        "merged_ner_tags",
+        "marked_description_html",
+        "description_segments",
+    )
+
+    @property
+    def ner_tags(self):
+        """named entity tags in the English description, stored in
+        :class:`DocumentNER`: a list of dictionaries with tag and start and
+        end character offsets (end exclusive) in :attr:`description_en`,
+        e.g. ``[{"tag": "LOC", "start": 59, "end": 65}]``; None if the
+        description has not been tagged. Tags that are set are saved with
+        the document."""
+        if "_ner_tags" in self.__dict__:
+            # set but not yet saved
+            return self._ner_tags
+        if self._state.adding:
+            return None
+        try:
+            return self.ner.ner_tags
+        except DocumentNER.DoesNotExist:
+            return None
+
+    @ner_tags.setter
+    def ner_tags(self, value):
+        self._ner_tags = value
+        for name in self.NER_CACHED_PROPERTIES:
+            self.__dict__.pop(name, None)
+
+    def save_ner_tags(self):
+        """Save tags set on :attr:`ner_tags`, if any: creates, updates, or
+        (for None) deletes the document's :class:`DocumentNER`"""
+        if "_ner_tags" not in self.__dict__:
+            return
+        tags = self.__dict__.pop("_ner_tags")
+        if tags is None:
+            DocumentNER.objects.filter(document=self).delete()
+            self._state.fields_cache.pop("ner", None)
+        else:
+            self.ner, _ = DocumentNER.objects.update_or_create(
+                document=self, defaults={"ner_tags": tags}
+            )
+
+    def refresh_from_db(self, *args, **kwargs):
+        """Reload from the database, discarding unsaved :attr:`ner_tags`"""
+        self.__dict__.pop("_ner_tags", None)
+        super().refresh_from_db(*args, **kwargs)
 
     def update_ner_tags(self, update_fields=None):
         """If the English description differs from the saved version, update
         offsets in :attr:`ner_tags` to match. Does not save; returns True if
         tags were changed. Tags that have also been changed are left as is."""
-        if not self.pk or not self.ner_tags:
+        if self._state.adding or not self.ner_tags:
             return False
         # description is not being saved
         if update_fields is not None and not {"description", "description_en"} & set(
@@ -776,7 +827,7 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         # compare with the database, since the saved tags refer to that text
         saved = (
             Document.objects.filter(pk=self.pk)
-            .values_list("description_en", "ner_tags")
+            .values_list("description_en", "ner__ner_tags")
             .first()
         )
         if not saved:
@@ -785,15 +836,12 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
         new_text = self.description_en or ""
         if old_text == new_text or old_tags != self.ner_tags:
             return False
-        self.ner_tags = realign_tags(old_text, new_text, old_tags)
-        # clear cached properties based on the previous tags
-        for name in (
-            "merged_ner_tags",
-            "marked_description_html",
-            "description_segments",
-        ):
-            self.__dict__.pop(name, None)
-        return self.ner_tags != old_tags
+        tags = realign_tags(old_text, new_text, old_tags)
+        if tags == old_tags:
+            return False
+        # setting tags also clears cached properties based on them
+        self.ner_tags = tags
+        return True
 
     # NOTE: inherits clean() method from DocumentDateMixin
     # make sure to call super().clean() if extending!
@@ -2102,6 +2150,36 @@ class Document(ModelIndexable, DocumentDateMixin, PermalinkMixin, TaggableMixin)
 
 # attach pre-delete for generic relation to log entries
 pre_delete.connect(detach_logentries, sender=Document)
+
+
+class DocumentNER(models.Model):
+    """Named entity tags for a :class:`Document`'s English description,
+    stored separately from the document; accessed as
+    :attr:`Document.ner_tags`"""
+
+    #: tagged document; also the primary key, in column ``pgpid``
+    document = models.OneToOneField(
+        Document,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        db_column="pgpid",
+        related_name="ner",
+    )
+    #: named entity tags as a list of dictionaries with tag and start and
+    #: end character offsets (end exclusive) in the document's
+    #: :attr:`~Document.description_en`; an empty list means no entities
+    ner_tags = models.JSONField(
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
+    )
+
+    class Meta:
+        db_table = "documents_ner"
+        verbose_name = "document NER tags"
+        verbose_name_plural = "document NER tags"
+
+    def __repr__(self):
+        return f"<DocumentNER pgpid:{self.document_id}>"
 
 
 class TextBlock(models.Model):

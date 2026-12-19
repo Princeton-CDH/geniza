@@ -18,9 +18,7 @@ def remove(*args):
 
 def tagged():
     """PGPIDs of documents with tags, including empty lists"""
-    return set(
-        Document.objects.filter(ner_tags__isnull=False).values_list("pk", flat=True)
-    )
+    return set(Document.objects.filter(ner__isnull=False).values_list("pk", flat=True))
 
 
 @pytest.mark.django_db

@@ -3,7 +3,7 @@ import re
 import pytest
 from django.urls import reverse
 
-from geniza.corpus.models import Document
+from geniza.corpus.models import Document, DocumentNER
 from geniza.corpus.ner import realign_tags
 
 TAG_RE = re.compile(r"\[(PER|LOC):([^]]*)\]")
@@ -169,3 +169,52 @@ class TestDocumentSave:
         assert saved.description_en == data["description_en"]
         _, tags = parse("Business letter from [PER:Musa] in [LOC:Fustat].")
         assert saved.ner_tags == tags
+
+
+class TestDocumentNER:
+    """tags are stored in a separate table, one row per tagged document"""
+
+    def test_table(self, tagged_doc):
+        assert DocumentNER._meta.db_table == "documents_ner"
+        # primary key column is named pgpid
+        assert DocumentNER._meta.pk.column == "pgpid"
+        ner = DocumentNER.objects.get(pk=tagged_doc.pk)
+        assert ner.document == tagged_doc
+        assert ner.ner_tags == tagged_doc.ner_tags
+        assert repr(ner) == f"<DocumentNER pgpid:{tagged_doc.pk}>"
+
+    def test_set_and_clear(self, db):
+        doc = Document.objects.create(description_en="Letter")
+        # tags are saved with the document
+        doc.ner_tags = []
+        assert not DocumentNER.objects.filter(document=doc).exists()
+        doc.save()
+        assert Document.objects.get(pk=doc.pk).ner_tags == []
+        # None removes the row
+        doc.ner_tags = None
+        doc.save()
+        assert not DocumentNER.objects.filter(document=doc).exists()
+        assert Document.objects.get(pk=doc.pk).ner_tags is None
+
+    def test_update_fields(self, tagged_doc):
+        tags = tagged_doc.ner_tags
+        # tags not saved when update_fields does not include them
+        tagged_doc.ner_tags = []
+        tagged_doc.save(update_fields=["notes"])
+        assert Document.objects.get(pk=tagged_doc.pk).ner_tags == tags
+        # saved (without the document) when it does
+        last_modified = Document.objects.get(pk=tagged_doc.pk).last_modified
+        tagged_doc.save(update_fields=["ner_tags"])
+        saved = Document.objects.get(pk=tagged_doc.pk)
+        assert saved.ner_tags == []
+        assert saved.last_modified == last_modified
+
+    def test_refresh_discards_unsaved(self, tagged_doc):
+        tags = tagged_doc.ner_tags
+        tagged_doc.ner_tags = None
+        tagged_doc.refresh_from_db()
+        assert tagged_doc.ner_tags == tags
+
+    def test_deleted_with_document(self, tagged_doc):
+        tagged_doc.delete()
+        assert not DocumentNER.objects.exists()
