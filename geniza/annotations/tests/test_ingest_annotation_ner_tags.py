@@ -8,12 +8,9 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from geniza.annotations.management.commands.ingest_annotation_ner_tags import (
-    Command,
-    _find_in_string,
-    convert_offsets,
-)
+from geniza.annotations.management.commands.ingest_annotation_ner_tags import Command
 from geniza.annotations.models import Annotation, AnnotationNER
+from geniza.corpus.ner import _find_in_string, convert_offsets
 from geniza.footnotes.models import Footnote
 
 HEADER = ("annotation_id", "json_formated_text", "ner_tags")

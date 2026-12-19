@@ -1,16 +1,25 @@
 """
 Script to ingest named entity tags for English document descriptions from a CSV
-with columns PGPID and db_ner_spans: a JSON list of tags, with start and end
-character offsets (end exclusive) in the English description, e.g.
-[{"tag": "LOC", "start": 59, "end": 65}]
+with columns PGPID, plain_text (the description text that NER was run on)
+and ner_spans: a JSON list of tags, with start and end character offsets
+(end exclusive) in plain_text, e.g. [{"tag": "LOC", "start": 59, "end": 65}].
+Any other columns are ignored.
+
+Offsets are converted to refer to the document's current English description
+by aligning the two texts character by character, as for annotations (see
+:func:`~geniza.corpus.ner.convert_offsets`), so tags still fit a description
+that was edited after NER ran. If any tag can't be found in the current
+description, or no longer covers the same text (ignoring whitespace), no tags
+are ingested for that document and it is reported as failed: NER was run on
+outdated text.
 
 Replaces any existing tags on the document with that PGPID. Rows with blank
 tags are skipped, leaving existing tags in place; an empty list ([]) means
-that there are no entities. Rows with invalid tags, or tags beyond the end of
-the current description, are skipped and reported.
+that there are no entities. Rows with invalid tags or tags beyond the end of
+plain_text are also skipped and reported.
 
 Intended to be run manually from the shell as follows:
-./manage.py ingest_engdocdesc_ner_tags english_ner_tags.csv
+./manage.py ingest_engdocdesc_ner_tags english_all_ner_plain.csv
 
 Use --dry-run to preview without saving.
 """
@@ -23,6 +32,15 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from geniza.corpus.models import Document, DocumentNER
+from geniza.corpus.ner import convert_offsets
+
+# descriptions may exceed the default limit of 128 KB per field
+CSV_FIELD_SIZE_LIMIT = 10 * 1024 * 1024
+
+
+class OutdatedText(ValueError):
+    """Tags can't be aligned with the current description, because NER was
+    run on text that has since been edited"""
 
 
 class Command(BaseCommand):
@@ -32,12 +50,15 @@ class Command(BaseCommand):
 
     #: required CSV columns
     pgpid_column = "PGPID"
-    tags_column = "db_ner_spans"
+    #: description text that NER was run on
+    text_column = "plain_text"
+    tags_column = "ner_spans"
 
     def add_arguments(self, parser):
         parser.add_argument(
             "csv",
-            help=f"Path to a CSV with {self.pgpid_column} and {self.tags_column} columns",
+            help=f"Path to a CSV with {self.pgpid_column}, {self.text_column} "
+            f"and {self.tags_column} columns",
         )
         parser.add_argument(
             "--dry-run",
@@ -58,7 +79,7 @@ class Command(BaseCommand):
         updated = []
         # save all or nothing
         with transaction.atomic():
-            for pgpid, value in rows.items():
+            for pgpid, (text, value) in rows.items():
                 if pgpid not in documents:
                     stats["not found"] += 1
                     self.warn(f"PGPID {pgpid}: document not found")
@@ -68,7 +89,15 @@ class Command(BaseCommand):
                     continue
                 description, existing_tags = documents[pgpid]
                 try:
-                    tags = self.parse_tags(value, description)
+                    tags = self.parse_tags(value, description, text)
+                except OutdatedText as err:
+                    stats["outdated"] += 1
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"Failed PGPID {pgpid}: NER was run on outdated text; {err}"
+                        )
+                    )
+                    continue
                 except ValueError as err:
                     stats["invalid"] += 1
                     self.warn(f"PGPID {pgpid}: {err}")
@@ -77,6 +106,8 @@ class Command(BaseCommand):
                     stats["unchanged"] += 1
                     continue
                 stats["updated"] += 1
+                if text != description:
+                    stats["aligned"] += 1
                 updated.append(DocumentNER(document_id=pgpid, ner_tags=tags))
             if updated and not options["dry_run"]:
                 # save tags directly; documents (and their last modified
@@ -91,32 +122,43 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                "%s %d document(s); %d unchanged, %d blank, %d invalid, %d not found"
+                "%s %d document(s); %d unchanged, %d blank, %d invalid, "
+                "%d failed (outdated text), %d not found"
                 % (
                     "Would update" if options["dry_run"] else "Updated",
                     stats["updated"],
                     stats["unchanged"],
                     stats["blank"],
                     stats["invalid"],
+                    stats["outdated"],
                     stats["not found"],
                 )
             )
         )
+        if stats["aligned"]:
+            self.stdout.write(
+                "%d of these had tags aligned with an edited description"
+                % stats["aligned"]
+            )
 
     def warn(self, message):
         """Report a skipped row"""
         self.stdout.write(self.style.WARNING(f"Skipped {message}"))
 
     def read_csv(self, path):
-        """Read the CSV; returns a dictionary of tags values keyed on PGPID"""
+        """Read the CSV; returns a dictionary of (text, tags value) keyed on
+        PGPID"""
         rows = {}
+        csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
         try:
             # utf-8-sig handles files with or without a byte order mark
             with open(path, encoding="utf-8-sig", newline="") as csvfile:
                 reader = csv.DictReader(csvfile)
-                missing = {self.pgpid_column, self.tags_column} - set(
-                    reader.fieldnames or []
-                )
+                missing = {
+                    self.pgpid_column,
+                    self.text_column,
+                    self.tags_column,
+                } - set(reader.fieldnames or [])
                 if missing:
                     raise CommandError(
                         "CSV is missing columns: %s" % ", ".join(sorted(missing))
@@ -131,15 +173,21 @@ class Command(BaseCommand):
                         )
                     if pgpid in rows:
                         raise CommandError(f"Duplicate PGPID in CSV: {pgpid}")
-                    rows[pgpid] = (row[self.tags_column] or "").strip()
+                    rows[pgpid] = (
+                        row[self.text_column] or "",
+                        (row[self.tags_column] or "").strip(),
+                    )
         except FileNotFoundError:
             raise CommandError(f"CSV file not found: {path}")
         return rows
 
     @staticmethod
-    def parse_tags(value, description):
-        """Parse and validate the JSON list of tags for a description;
-        raises :class:`ValueError` if invalid"""
+    def parse_tags(value, description, text):
+        """Parse and validate the JSON list of tags for a description, with
+        offsets in ``text`` (the text that NER was run on), and convert them
+        to refer to the current description. Raises :class:`OutdatedText` if
+        the tags can't be aligned with the description, and
+        :class:`ValueError` if they are otherwise invalid."""
         try:
             tags = json.loads(value)
         except json.JSONDecodeError as err:
@@ -155,8 +203,13 @@ class Command(BaseCommand):
                 and type(tag["end"]) is int
             ):
                 raise ValueError(f"invalid tag {tag}")
-            if not 0 <= tag["start"] < tag["end"] <= len(description):
+            if not 0 <= tag["start"] < tag["end"] <= len(text):
                 raise ValueError(
-                    f"offsets do not fit description of length {len(description)}: {tag}"
+                    f"offsets do not fit text of length {len(text)}: {tag}"
                 )
-        return tags
+        if text == description:
+            return tags
+        try:
+            return convert_offsets(text, tags, description, "current description")
+        except ValueError as err:
+            raise OutdatedText(str(err))
