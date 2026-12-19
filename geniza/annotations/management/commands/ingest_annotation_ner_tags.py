@@ -1,9 +1,9 @@
 """
 Script to ingest named entity tags for annotations from a CSV with columns
-annotation_id, PGPID (used to report skipped rows), json_formated_text (the
-annotation JSON text that NER was run on) and ner_tags: a JSON list of tags,
-with start and end character offsets (end exclusive) in json_formated_text,
-e.g. [{"tag": "PER", "start": 217, "end": 228}]. Any other columns are ignored.
+annotation_id, json_formated_text (the annotation JSON text that NER was run
+on) and ner_tags: a JSON list of tags, with start and end character offsets
+(end exclusive) in json_formated_text, e.g.
+[{"tag": "PER", "start": 217, "end": 228}]. Any other columns are ignored.
 
 Offsets are converted to refer to the annotation's content as stored (see
 :attr:`~geniza.annotations.models.Annotation.content_json`), by aligning the
@@ -13,7 +13,7 @@ Replaces any existing tags on the annotation with that id. Rows with blank
 tags are skipped, leaving existing tags in place; an empty list ([]) means that
 there are no entities. Rows with invalid tags, tags that cannot be converted, or
 transcription text that does not match the current annotation, are skipped and
-reported with the annotation id and PGPID.
+reported with the annotation id and the PGPID of its document.
 
 Intended to be run manually from the shell as follows:
 ./manage.py ingest_annotation_ner_tags arabic_all.csv
@@ -30,6 +30,7 @@ from difflib import SequenceMatcher
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import F
 
 from geniza.annotations.models import Annotation, marked_content_html
 
@@ -100,15 +101,14 @@ class Command(BaseCommand):
 
     #: required CSV columns
     id_column = "annotation_id"
-    pgpid_column = "PGPID"
     text_column = "json_formated_text"
     tags_column = "ner_tags"
 
     def add_arguments(self, parser):
         parser.add_argument(
             "csv",
-            help=f"Path to a CSV with {self.id_column}, {self.pgpid_column}, "
-            f"{self.text_column} and {self.tags_column} columns",
+            help=f"Path to a CSV with {self.id_column}, {self.text_column} "
+            f"and {self.tags_column} columns",
         )
         parser.add_argument(
             "--dry-run",
@@ -120,18 +120,22 @@ class Command(BaseCommand):
         rows = self.read_csv(options["csv"])
         annotations = {
             anno.pk: anno
-            for anno in Annotation.objects.filter(pk__in=rows).only(
-                "pk", "content", "ner_tags"
+            for anno in Annotation.objects.filter(pk__in=rows)
+            .only("pk", "content", "ner_tags")
+            .annotate(
+                fn_app_label=F("footnote__content_type__app_label"),
+                fn_model=F("footnote__content_type__model"),
+                fn_object_id=F("footnote__object_id"),
             )
         }
 
         stats = Counter()
         # save all or nothing
         with transaction.atomic():
-            for pk, (pgpid, text, value) in rows.items():
+            for pk, (text, value) in rows.items():
                 if pk not in annotations:
                     stats["not found"] += 1
-                    self.warn(pk, pgpid, "not found")
+                    self.warn(pk, None, "not found")
                     continue
                 if not value:
                     stats["blank"] += 1
@@ -141,7 +145,7 @@ class Command(BaseCommand):
                     tags = self.parse_tags(value, text, anno)
                 except ValueError as err:
                     stats["invalid"] += 1
-                    self.warn(pk, pgpid, err)
+                    self.warn(pk, self.pgpid(anno), err)
                     continue
                 if tags == anno.ner_tags:
                     stats["unchanged"] += 1
@@ -166,24 +170,26 @@ class Command(BaseCommand):
             )
         )
 
+    @staticmethod
+    def pgpid(anno):
+        """PGPID of the document the annotation's footnote is on, or None if
+        the footnote is not on a document"""
+        if (anno.fn_app_label, anno.fn_model) == ("corpus", "document"):
+            return anno.fn_object_id
+        return None
+
     def warn(self, pk, pgpid, message):
-        """Report a skipped row, with annotation id and PGPID from the CSV"""
+        """Report a skipped row, with its annotation id and PGPID (if known)"""
+        where = f" (PGPID {pgpid})" if pgpid is not None else ""
         self.stdout.write(
-            self.style.WARNING(
-                f"Skipped annotation {pk} (PGPID {pgpid or 'unknown'}): {message}"
-            )
+            self.style.WARNING(f"Skipped annotation {pk}{where}: {message}")
         )
 
     def read_csv(self, path):
-        """Read the CSV; returns a dictionary of (PGPID, text, tags value)
-        keyed on annotation id"""
+        """Read the CSV; returns a dictionary of (text, tags value) keyed on
+        annotation id"""
         rows = {}
-        required = {
-            self.id_column,
-            self.pgpid_column,
-            self.text_column,
-            self.tags_column,
-        }
+        required = {self.id_column, self.text_column, self.tags_column}
         csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
         try:
             # utf-8-sig handles files with or without a byte order mark
@@ -206,7 +212,6 @@ class Command(BaseCommand):
                     if pk in rows:
                         raise CommandError(f"Duplicate annotation id in CSV: {pk}")
                     rows[pk] = (
-                        (row[self.pgpid_column] or "").strip(),
                         row[self.text_column] or "",
                         (row[self.tags_column] or "").strip(),
                     )

@@ -4,6 +4,7 @@ import uuid
 from io import StringIO
 
 import pytest
+from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
@@ -13,8 +14,9 @@ from geniza.annotations.management.commands.ingest_annotation_ner_tags import (
     convert_offsets,
 )
 from geniza.annotations.models import Annotation
+from geniza.footnotes.models import Footnote
 
-HEADER = ("annotation_id", "PGPID", "json_formated_text", "ner_tags")
+HEADER = ("annotation_id", "json_formated_text", "ner_tags")
 #: NER input: differs from stored content in formatting, with a hard line break
 TEXT = '{ "body": [ { "value": "<p>from Musa in\nFustat</p>" } ] }'
 
@@ -105,7 +107,7 @@ def test_ingest(tmp_path, anno):
     other = Annotation.objects.create(
         footnote=anno.footnote, content=anno.content, ner_tags=[]
     )
-    rows = [(anno.pk, "123", TEXT, TAGS)]
+    rows = [(anno.pk, TEXT, TAGS)]
 
     # dry run does not save
     assert "Would update 1 annotation(s)" in ingest(tmp_path, rows, "--dry-run")
@@ -128,7 +130,7 @@ def test_ingest(tmp_path, anno):
     assert "Updated 0 annotation(s); 1 unchanged" in ingest(tmp_path, rows)
 
     # empty list replaces existing tags
-    ingest(tmp_path, [(anno.pk, "123", TEXT, "[]")])
+    ingest(tmp_path, [(anno.pk, TEXT, "[]")])
     anno.refresh_from_db()
     assert anno.ner_tags == []
 
@@ -166,34 +168,43 @@ def test_ingest(tmp_path, anno):
 )
 def test_skipped(tmp_path, anno, text, value):
     Annotation.objects.filter(pk=anno.pk).update(ner_tags=[])
-    out = ingest(tmp_path, [(anno.pk, "123", text, value)])
+    out = ingest(tmp_path, [(anno.pk, text, value)])
     assert "Updated 0 annotation(s)" in out
     assert ("1 invalid" if value else "1 blank") in out
     if value:
-        assert f"Skipped annotation {anno.pk} (PGPID 123): " in out
+        assert (
+            f"Skipped annotation {anno.pk} (PGPID {anno.footnote.object_id}): " in out
+        )
     anno.refresh_from_db()
     assert anno.ner_tags == []
 
 
+def test_skipped_not_on_document(tmp_path, anno, person):
+    # footnote on something other than a document: no PGPID to report
+    Footnote.objects.filter(pk=anno.footnote.pk).update(
+        content_type=ContentType.objects.get_for_model(person), object_id=person.pk
+    )
+    out = ingest(tmp_path, [(anno.pk, TEXT, "not json")])
+    assert f"Skipped annotation {anno.pk}: invalid JSON" in out
+
+
 def test_not_found(tmp_path, anno):
     pk = uuid.uuid4()
-    out = ingest(tmp_path, [(pk, "123", TEXT, TAGS)])
+    out = ingest(tmp_path, [(pk, TEXT, TAGS)])
     assert "1 not found" in out
-    assert f"Skipped annotation {pk} (PGPID 123): not found" in out
-    out = ingest(tmp_path, [(pk, "", TEXT, TAGS)])
-    assert f"Skipped annotation {pk} (PGPID unknown): not found" in out
+    assert f"Skipped annotation {pk}: not found" in out
 
 
 @pytest.mark.django_db
 def test_invalid_csv(tmp_path):
     pk = uuid.uuid4()
     with pytest.raises(CommandError, match="missing columns: ner_tags"):
-        ingest(tmp_path, [], header=HEADER[:3])
-    with pytest.raises(CommandError, match="missing columns: PGPID"):
-        ingest(tmp_path, [], header=("annotation_id", "json_formated_text", "ner_tags"))
+        ingest(tmp_path, [], header=HEADER[:2])
+    with pytest.raises(CommandError, match="missing columns: json_formated_text"):
+        ingest(tmp_path, [], header=("annotation_id", "ner_tags"))
     with pytest.raises(CommandError, match="Invalid annotation id on row 2"):
-        ingest(tmp_path, [("abc", "123", TEXT, TAGS)])
+        ingest(tmp_path, [("abc", TEXT, TAGS)])
     with pytest.raises(CommandError, match="Duplicate annotation id"):
-        ingest(tmp_path, [(pk, "1", TEXT, TAGS), (pk, "1", TEXT, TAGS)])
+        ingest(tmp_path, [(pk, TEXT, TAGS), (pk, TEXT, TAGS)])
     with pytest.raises(CommandError, match="not found"):
         call_command("ingest_annotation_ner_tags", str(tmp_path / "no.csv"))
