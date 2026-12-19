@@ -10,7 +10,7 @@ import bleach
 from bs4 import BeautifulSoup
 from django.conf import settings
 from django.contrib import admin
-from django.db import models
+from django.db import models, transaction
 from django.urls import reverse
 
 from geniza.common.models import TrackChangesModel
@@ -189,15 +189,6 @@ class Annotation(TrackChangesModel):
     #: to others in the same block or canvas; and "textGranularity", which indicates whether this
     #: is a block- or line-level annotation
     content = models.JSONField()
-    #: named entity tags in the annotation content, as a list of dictionaries
-    #: with tag and start and end character offsets (end exclusive), e.g.
-    #: ``[{"tag": "PER", "start": 217, "end": 228}]``
-    ner_tags = models.JSONField(
-        blank=True,
-        null=True,
-        verbose_name="NER tags",
-        help_text="Named entity tags with start and end character offsets",
-    )
     #: optional canonical identifier, for annotations imported from another source
     canonical = models.CharField(max_length=255, blank=True)
     #: uri of annotation when imported from another copy (optional)
@@ -239,6 +230,56 @@ class Annotation(TrackChangesModel):
     def get_absolute_url(self):
         """url for this annotation (relative to the current application)"""
         return reverse("annotations:annotation", kwargs={"pk": self.pk})
+
+    #: cached properties that depend on :attr:`ner_tags`
+    NER_CACHED_PROPERTIES = (
+        "ner_marked_content",
+        "marked_body_content",
+        "marked_block_content_html",
+    )
+
+    @property
+    def ner_tags(self):
+        """named entity tags in the annotation content, stored in
+        :class:`AnnotationNER`: a list of dictionaries with tag and start
+        and end character offsets (end exclusive) in :attr:`content_json`,
+        e.g. ``[{"tag": "PER", "start": 217, "end": 228}]``; None if the
+        annotation has not been tagged. Tags that are set are saved
+        with the annotation."""
+        if "_ner_tags" in self.__dict__:
+            # set but not yet saved
+            return self._ner_tags
+        if self._state.adding:
+            return None
+        try:
+            return self.ner.ner_tags
+        except AnnotationNER.DoesNotExist:
+            return None
+
+    @ner_tags.setter
+    def ner_tags(self, value):
+        self._ner_tags = value
+        for name in self.NER_CACHED_PROPERTIES:
+            self.__dict__.pop(name, None)
+
+    def save_ner_tags(self):
+        """Save tags set on :attr:`ner_tags`, if any: creates, updates, or
+        (for None) deletes the annotation's :class:`AnnotationNER`"""
+        if "_ner_tags" not in self.__dict__:
+            return
+        tags = self.__dict__.pop("_ner_tags")
+        if tags is None:
+            AnnotationNER.objects.filter(annotation=self).delete()
+            self._state.fields_cache.pop("ner", None)
+        else:
+            self.ner, _ = AnnotationNER.objects.update_or_create(
+                annotation=self, defaults={"ner_tags": tags}
+            )
+
+    def refresh_from_db(self, *args, **kwargs):
+        """Reload from the database, discarding unsaved :attr:`ner_tags`"""
+        self.__dict__.pop("_ner_tags", None)
+        super().refresh_from_db(*args, **kwargs)
 
     @admin.display(
         ordering="id",
@@ -346,7 +387,11 @@ class Annotation(TrackChangesModel):
         if self.has_lines:
             # if this block annotation has separate line annotations, serialize as ordered list
             content.append("<ol>")
-            for l in self.lines.all().order_by("content__schema:position"):
+            lines = self.lines.all().order_by("content__schema:position")
+            if marked:
+                # load NER tags in the same query
+                lines = lines.select_related("ner")
+            for l in lines:
                 content.append(f"<li>{getattr(l, body_attr)}</li>")
             content.append("</ol>")
         elif getattr(self, body_attr):
@@ -361,11 +406,19 @@ class Annotation(TrackChangesModel):
 
     def save(self, *args, **kwargs):
         """Save annotation; if content has changed, updates offsets in
-        :attr:`ner_tags` to match"""
+        :attr:`ner_tags` to match. Tags that have been set are saved too,
+        unless ``update_fields`` is given without ``ner_tags``."""
         update_fields = kwargs.get("update_fields")
-        if self.update_ner_tags(update_fields) and update_fields is not None:
-            kwargs["update_fields"] = {*update_fields, "ner_tags"}
-        super().save(*args, **kwargs)
+        realigned = self.update_ner_tags(update_fields)
+        save_tags = realigned or update_fields is None or "ner_tags" in update_fields
+        if update_fields is not None:
+            # tags are not a field of this model
+            kwargs["update_fields"] = set(update_fields) - {"ner_tags"}
+        with transaction.atomic():
+            # (saves nothing if update_fields is now empty)
+            super().save(*args, **kwargs)
+            if save_tags:
+                self.save_ner_tags()
 
     def update_ner_tags(self, update_fields=None):
         """If annotation content differs from the saved version, update
@@ -380,7 +433,7 @@ class Annotation(TrackChangesModel):
         # (content may be changed in place, so changes can't be tracked)
         saved = (
             Annotation.objects.filter(pk=self.pk)
-            .values_list("content", "ner_tags")
+            .values_list("content", "ner__ner_tags")
             .first()
         )
         if not saved:
@@ -389,11 +442,14 @@ class Annotation(TrackChangesModel):
         old_text, new_text = self.to_json(old_content), self.content_json
         if old_text == new_text or old_tags != self.ner_tags:
             return False
-        self.ner_tags = realign_tags(old_text, new_text, old_tags)
-        # clear cached properties based on the previous tags or content
-        for name in ("ner_marked_content", "marked_body_content", "body_content"):
-            self.__dict__.pop(name, None)
-        return self.ner_tags != old_tags
+        tags = realign_tags(old_text, new_text, old_tags)
+        # clear cached properties based on the previous content
+        self.__dict__.pop("body_content", None)
+        if tags == old_tags:
+            return False
+        # setting tags also clears cached properties based on them
+        self.ner_tags = tags
+        return True
 
     def set_content(self, data):
         """Set or update annotation content and model fields.
@@ -559,3 +615,31 @@ class Annotation(TrackChangesModel):
             anno.update({"partOf": self.block.uri()})
 
         return anno
+
+
+class AnnotationNER(models.Model):
+    """Named entity tags for an :class:`Annotation`, stored separately from
+    the annotation; accessed as :attr:`Annotation.ner_tags`"""
+
+    #: tagged annotation; also the primary key
+    annotation = models.OneToOneField(
+        Annotation,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="ner",
+    )
+    #: named entity tags as a list of dictionaries with tag and start and
+    #: end character offsets (end exclusive) in the annotation's
+    #: :attr:`~Annotation.content_json`; an empty list means no entities
+    ner_tags = models.JSONField(
+        verbose_name="NER tags",
+        help_text="Named entity tags with start and end character offsets",
+    )
+
+    class Meta:
+        db_table = "annotations_ner"
+        verbose_name = "annotation NER tags"
+        verbose_name_plural = "annotation NER tags"
+
+    def __repr__(self):
+        return f"<AnnotationNER annotation:{self.annotation_id}>"

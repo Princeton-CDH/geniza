@@ -144,3 +144,45 @@ class TestAnnotationCleanupNbsp(TestMigrations):
 
         # should also cleanup label
         assert self.annotation_2.content["body"][0]["label"] == "Recto or Verso"
+
+
+@pytest.mark.order("second_to_last")
+@pytest.mark.django_db
+class TestMoveNerTagsToTable(TestMigrations):
+    app = "annotations"
+    migrate_from = "0007_annotation_ner_tags"
+    migrate_to = "0008_annotationner"
+    tags = [{"tag": "PER", "start": 0, "end": 4}]
+
+    def setUpBeforeMigration(self, apps):
+        Annotation = apps.get_model("annotations", "Annotation")
+        Footnote = apps.get_model("footnotes", "Footnote")
+        SourceType = apps.get_model("footnotes", "SourceType")
+        Source = apps.get_model("footnotes", "Source")
+        ContentType = apps.get_model("contenttypes", "ContentType")
+        Document = apps.get_model("corpus", "Document")
+        source = Source.objects.create(
+            source_type=SourceType.objects.create(type="Book")
+        )
+        footnote = Footnote.objects.create(
+            source=source,
+            doc_relation=["X"],
+            object_id=123456,
+            content_type=ContentType.objects.get_for_model(Document),
+        )
+        content = {"body": [{"value": "Musa"}]}
+        self.tagged = Annotation.objects.create(
+            footnote=footnote, content=content, ner_tags=self.tags
+        ).pk
+        self.no_entities = Annotation.objects.create(
+            footnote=footnote, content=content, ner_tags=[]
+        ).pk
+        self.untagged = Annotation.objects.create(footnote=footnote, content=content).pk
+
+    def test_tags_moved(self):
+        AnnotationNER = self.apps.get_model("annotations", "AnnotationNER")
+        # tags (including empty lists) moved; untagged annotations have no row
+        assert dict(AnnotationNER.objects.values_list("annotation_id", "ner_tags")) == {
+            self.tagged: self.tags,
+            self.no_entities: [],
+        }

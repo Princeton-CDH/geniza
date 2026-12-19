@@ -13,7 +13,7 @@ from geniza.annotations.management.commands.ingest_annotation_ner_tags import (
     _find_in_string,
     convert_offsets,
 )
-from geniza.annotations.models import Annotation
+from geniza.annotations.models import Annotation, AnnotationNER
 from geniza.footnotes.models import Footnote
 
 HEADER = ("annotation_id", "json_formated_text", "ner_tags")
@@ -167,7 +167,7 @@ def test_ingest(tmp_path, anno):
     ],
 )
 def test_skipped(tmp_path, anno, text, value):
-    Annotation.objects.filter(pk=anno.pk).update(ner_tags=[])
+    AnnotationNER.objects.create(annotation=anno, ner_tags=[])
     out = ingest(tmp_path, [(anno.pk, text, value)])
     assert "Updated 0 annotation(s)" in out
     assert ("1 invalid" if value else "1 blank") in out

@@ -32,7 +32,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import F
 
-from geniza.annotations.models import Annotation, marked_content_html
+from geniza.annotations.models import Annotation, AnnotationNER, marked_content_html
 
 # annotation content may exceed the default limit of 128 KB per field
 CSV_FIELD_SIZE_LIMIT = 10 * 1024 * 1024
@@ -121,7 +121,8 @@ class Command(BaseCommand):
         annotations = {
             anno.pk: anno
             for anno in Annotation.objects.filter(pk__in=rows)
-            .only("pk", "content", "ner_tags")
+            .select_related("ner")
+            .only("pk", "content", "ner__ner_tags")
             .annotate(
                 fn_app_label=F("footnote__content_type__app_label"),
                 fn_model=F("footnote__content_type__model"),
@@ -130,6 +131,7 @@ class Command(BaseCommand):
         }
 
         stats = Counter()
+        updated = []
         # save all or nothing
         with transaction.atomic():
             for pk, (text, value) in rows.items():
@@ -151,10 +153,16 @@ class Command(BaseCommand):
                     stats["unchanged"] += 1
                     continue
                 stats["updated"] += 1
-                if not options["dry_run"]:
-                    # update directly instead of calling save, which would change
-                    # the modified date; tags are not indexed
-                    Annotation.objects.filter(pk=pk).update(ner_tags=tags)
+                updated.append(AnnotationNER(annotation_id=pk, ner_tags=tags))
+            if updated and not options["dry_run"]:
+                # save tags directly; annotations (and their modified dates)
+                # are not changed, and tags are not indexed
+                AnnotationNER.objects.bulk_create(
+                    updated,
+                    update_conflicts=True,
+                    unique_fields=["annotation"],
+                    update_fields=["ner_tags"],
+                )
 
         self.stdout.write(
             self.style.SUCCESS(

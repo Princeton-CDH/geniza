@@ -12,7 +12,7 @@ Use the same PGPID twice to remove tags for a single document, and
 
 from django.core.management.base import BaseCommand, CommandError
 
-from geniza.annotations.models import Annotation
+from geniza.annotations.models import Annotation, AnnotationNER
 
 
 class Command(BaseCommand):
@@ -40,7 +40,7 @@ class Command(BaseCommand):
             footnote__content_type__app_label="corpus",
             footnote__content_type__model="document",
             footnote__object_id__range=(start, end),
-            ner_tags__isnull=False,
+            ner__isnull=False,
         )
         # report in order of PGPID; list before updating, since updated
         # annotations no longer match the filter
@@ -54,11 +54,11 @@ class Command(BaseCommand):
             self.stdout.write(f"{verb} tags from annotation {pk} (PGPID {pgpid})")
         count = len(found)
         if not options["dry_run"]:
-            # update directly instead of calling save, which would change
-            # the modified date; tags are not indexed
-            Annotation.objects.filter(pk__in=[pk for pk, _ in found]).update(
-                ner_tags=None
-            )
+            # delete tags directly; annotations (and their modified dates)
+            # are not changed, and tags are not indexed
+            AnnotationNER.objects.filter(
+                annotation__in=[pk for pk, _ in found]
+            ).delete()
 
         self.stdout.write(
             self.style.SUCCESS(

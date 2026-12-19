@@ -768,8 +768,12 @@ class Footnote(TrackChangesModel):
         # keyed on canvas uri
         # handle multiple annotations on the same canvas
         html_content = defaultdict(list)
+        annotations = self.annotation_set.all()
+        if marked:
+            # load NER tags in the same query
+            annotations = annotations.select_related("ner")
         # order by optional position property (set by manual reorder in editor), then date
-        for a in self.annotation_set.exclude(
+        for a in annotations.exclude(
             # only iterate through block-level annotations; we will group their lines together
             # if they have lines. (isnull check required to not exclude block-level annotations
             # missing the textGranularity attribute)

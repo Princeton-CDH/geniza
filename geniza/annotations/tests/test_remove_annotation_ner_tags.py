@@ -19,7 +19,7 @@ def remove(*args):
 def tagged():
     """PGPIDs of documents that have annotations with NER tags"""
     return set(
-        Annotation.objects.filter(ner_tags__isnull=False).values_list(
+        Annotation.objects.filter(ner__isnull=False).values_list(
             "footnote__object_id", flat=True
         )
     )

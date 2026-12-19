@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from geniza.annotations.models import Annotation
+from geniza.annotations.models import Annotation, AnnotationNER
+from geniza.footnotes.models import Footnote
 
 
 def tag_for(anno, tag, text):
@@ -134,3 +135,57 @@ class TestSave:
         assert '<mark class="entity-per">Musa</mark>' in (
             Annotation.objects.get(pk=tagged.pk).marked_body_content
         )
+
+
+class TestAnnotationNER:
+    """tags are stored in a separate table, one row per tagged annotation"""
+
+    def test_table(self, tagged):
+        assert AnnotationNER._meta.db_table == "annotations_ner"
+        ner = AnnotationNER.objects.get(pk=tagged.pk)
+        assert ner.annotation == tagged
+        assert ner.ner_tags == tagged.ner_tags
+        assert repr(ner) == f"<AnnotationNER annotation:{tagged.pk}>"
+
+    def test_set_and_clear(self, annotation):
+        # tags are saved with the annotation
+        annotation.ner_tags = []
+        assert not AnnotationNER.objects.filter(annotation=annotation).exists()
+        annotation.save()
+        assert Annotation.objects.get(pk=annotation.pk).ner_tags == []
+        # None removes the row
+        annotation.ner_tags = None
+        annotation.save()
+        assert not AnnotationNER.objects.filter(annotation=annotation).exists()
+        assert Annotation.objects.get(pk=annotation.pk).ner_tags is None
+
+    def test_update_fields(self, tagged):
+        tags = tagged.ner_tags
+        # tags not saved when update_fields does not include them
+        tagged.ner_tags = []
+        tagged.save(update_fields=["via"])
+        assert Annotation.objects.get(pk=tagged.pk).ner_tags == tags
+        # saved (without the annotation) when it does
+        modified = Annotation.objects.get(pk=tagged.pk).modified
+        tagged.save(update_fields=["ner_tags"])
+        saved = Annotation.objects.get(pk=tagged.pk)
+        assert saved.ner_tags == []
+        assert saved.modified == modified
+
+    def test_refresh_discards_unsaved(self, tagged):
+        tags = tagged.ner_tags
+        tagged.ner_tags = None
+        tagged.refresh_from_db()
+        assert tagged.ner_tags == tags
+
+    def test_deleted_with_annotation(self, tagged):
+        tagged.delete()
+        assert not AnnotationNER.objects.exists()
+
+    def test_marked_content_queries(self, tagged, django_assert_num_queries):
+        # footnote loads tags with its annotations: one query for annotations
+        # (with tags), one to check for lines
+        footnote = Footnote.objects.get(pk=tagged.footnote.pk)
+        with django_assert_num_queries(2):
+            html = footnote.marked_content_html
+        assert '<mark class="entity-per">Musa</mark>' in str(html)

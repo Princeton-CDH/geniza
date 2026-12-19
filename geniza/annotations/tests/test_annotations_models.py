@@ -258,8 +258,7 @@ class TestAnnotation:
         anno.ner_tags = [
             {"tag": "PER", "start": text.index("Musa"), "end": text.index("Musa") + 4}
         ]
-        del anno.ner_marked_content
-        del anno.marked_body_content
+        # setting tags clears highlighting cached from the previous tags
         # marked block content uses marked body; unmarked block content does not
         assert '<mark class="entity-per">Musa</mark>' in anno.marked_body_content
         assert anno.marked_block_content_html == [anno.marked_body_content]
@@ -284,14 +283,10 @@ class TestAnnotation:
         )
         # empty list: no entities
         anno.ner_tags = []
-        del anno.ner_marked_content
-        del anno.marked_body_content
         assert anno.marked_body_content == anno.body_content
 
         # tags breaking the json: falls back to body content
         anno.ner_tags = [{"tag": "PER", "start": 0, "end": 3}]
-        del anno.ner_marked_content
-        del anno.marked_body_content
         assert anno.marked_body_content == anno.body_content
 
         # non-ascii text is not escaped, so offsets count characters
