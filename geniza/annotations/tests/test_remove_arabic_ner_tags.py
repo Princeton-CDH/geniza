@@ -12,7 +12,7 @@ from geniza.footnotes.models import Footnote
 def remove(*args):
     """run the command and return output"""
     out = StringIO()
-    call_command("remove_annotation_ner_tags", *args, stdout=out)
+    call_command("remove_arabic_ner_tags", *args, stdout=out)
     return out.getvalue()
 
 

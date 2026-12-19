@@ -16,7 +16,7 @@ transcription text that does not match the current annotation, are skipped and
 reported with the annotation id and the PGPID of its document.
 
 Intended to be run manually from the shell as follows:
-./manage.py ingest_annotation_ner_tags arabic_all.csv
+./manage.py ingest_arabic_ner_tags arabic_all.csv
 
 Use --dry-run to preview without saving.
 """

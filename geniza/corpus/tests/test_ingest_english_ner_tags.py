@@ -6,7 +6,7 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from geniza.corpus.management.commands.ingest_engdocdesc_ner_tags import (
+from geniza.corpus.management.commands.ingest_english_ner_tags import (
     Command,
     OutdatedText,
 )
@@ -40,7 +40,7 @@ def ingest(tmp_path, rows, *args, header=HEADER):
     with open(path, "w", encoding="utf-8", newline="") as csvfile:
         csv.writer(csvfile).writerows([header, *rows])
     out = StringIO()
-    call_command("ingest_engdocdesc_ner_tags", str(path), *args, stdout=out)
+    call_command("ingest_english_ner_tags", str(path), *args, stdout=out)
     return out.getvalue()
 
 
@@ -197,4 +197,4 @@ def test_invalid_csv(tmp_path):
     with pytest.raises(CommandError, match="Duplicate PGPID"):
         ingest(tmp_path, [(1, TEXT, "[]"), (1, TEXT, "[]")])
     with pytest.raises(CommandError, match="not found"):
-        call_command("ingest_engdocdesc_ner_tags", str(tmp_path / "missing.csv"))
+        call_command("ingest_english_ner_tags", str(tmp_path / "missing.csv"))

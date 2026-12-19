@@ -8,7 +8,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from geniza.annotations.management.commands.ingest_annotation_ner_tags import Command
+from geniza.annotations.management.commands.ingest_arabic_ner_tags import Command
 from geniza.annotations.models import Annotation, AnnotationNER
 from geniza.corpus.ner import _find_in_string, convert_offsets
 from geniza.footnotes.models import Footnote
@@ -44,7 +44,7 @@ def ingest(tmp_path, rows, *args, header=HEADER):
     with open(path, "w", encoding="utf-8", newline="") as csvfile:
         csv.writer(csvfile).writerows([header, *rows])
     out = StringIO()
-    call_command("ingest_annotation_ner_tags", str(path), *args, stdout=out)
+    call_command("ingest_arabic_ner_tags", str(path), *args, stdout=out)
     return out.getvalue()
 
 
@@ -204,4 +204,4 @@ def test_invalid_csv(tmp_path):
     with pytest.raises(CommandError, match="Duplicate annotation id"):
         ingest(tmp_path, [(pk, TEXT, TAGS), (pk, TEXT, TAGS)])
     with pytest.raises(CommandError, match="not found"):
-        call_command("ingest_annotation_ner_tags", str(tmp_path / "no.csv"))
+        call_command("ingest_arabic_ner_tags", str(tmp_path / "no.csv"))

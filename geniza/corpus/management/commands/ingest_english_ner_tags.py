@@ -19,7 +19,7 @@ that there are no entities. Rows with invalid tags or tags beyond the end of
 plain_text are also skipped and reported.
 
 Intended to be run manually from the shell as follows:
-./manage.py ingest_engdocdesc_ner_tags english_all_ner_plain.csv
+./manage.py ingest_english_ner_tags english_all_ner_plain.csv
 
 Use --dry-run to preview without saving.
 """

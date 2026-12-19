@@ -4,7 +4,7 @@ first and last PGPID). Annotation content is not changed. Each annotation is
 reported with its id and PGPID.
 
 Intended to be run manually from the shell as follows:
-./manage.py remove_annotation_ner_tags 444 500
+./manage.py remove_arabic_ner_tags 444 500
 
 Use the same PGPID twice to remove tags for a single document, and
 --dry-run to preview without saving.
