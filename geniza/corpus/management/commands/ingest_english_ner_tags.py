@@ -7,11 +7,13 @@ Any other columns are ignored.
 
 Offsets are converted to refer to the document's current English description
 by aligning the two texts character by character, as for annotations (see
-:func:`~geniza.corpus.ner.convert_offsets`), so tags still fit a description
-that was edited after NER ran. If any tag can't be found in the current
+:func:`~geniza.corpus.ner.convert_offsets`), so tags still fit when the two
+differ in spacing or by small edits. If any tag can't be found in the current
 description, or no longer covers the same text (ignoring whitespace), no tags
-are ingested for that document and it is reported as failed: NER was run on
-outdated text.
+are ingested for that document and it is reported as failed: the NER text
+doesn't match the current description. This happens when either one has been
+revised since the other was exported, e.g. NER run on text from a more
+up-to-date database.
 
 Replaces any existing tags on the document with that PGPID. Rows with blank
 tags are skipped, leaving existing tags in place; an empty list ([]) means
@@ -38,9 +40,9 @@ from geniza.corpus.ner import convert_offsets
 CSV_FIELD_SIZE_LIMIT = 10 * 1024 * 1024
 
 
-class OutdatedText(ValueError):
-    """Tags can't be aligned with the current description, because NER was
-    run on text that has since been edited"""
+class TextMismatch(ValueError):
+    """Tags can't be aligned with the current description, because the text
+    NER was run on differs from it (either one may be the newer version)"""
 
 
 class Command(BaseCommand):
@@ -90,11 +92,12 @@ class Command(BaseCommand):
                 description, existing_tags = documents[pgpid]
                 try:
                     tags = self.parse_tags(value, description, text)
-                except OutdatedText as err:
-                    stats["outdated"] += 1
+                except TextMismatch as err:
+                    stats["mismatch"] += 1
                     self.stdout.write(
                         self.style.WARNING(
-                            f"Failed PGPID {pgpid}: NER was run on outdated text; {err}"
+                            f"Failed PGPID {pgpid}: NER text doesn't match the "
+                            f"current description; {err}"
                         )
                     )
                     continue
@@ -123,14 +126,14 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 "%s %d document(s); %d unchanged, %d blank, %d invalid, "
-                "%d failed (outdated text), %d not found"
+                "%d failed (text mismatch), %d not found"
                 % (
                     "Would update" if options["dry_run"] else "Updated",
                     stats["updated"],
                     stats["unchanged"],
                     stats["blank"],
                     stats["invalid"],
-                    stats["outdated"],
+                    stats["mismatch"],
                     stats["not found"],
                 )
             )
@@ -185,7 +188,7 @@ class Command(BaseCommand):
     def parse_tags(value, description, text):
         """Parse and validate the JSON list of tags for a description, with
         offsets in ``text`` (the text that NER was run on), and convert them
-        to refer to the current description. Raises :class:`OutdatedText` if
+        to refer to the current description. Raises :class:`TextMismatch` if
         the tags can't be aligned with the description, and
         :class:`ValueError` if they are otherwise invalid."""
         try:
@@ -212,4 +215,4 @@ class Command(BaseCommand):
         try:
             return convert_offsets(text, tags, description, "current description")
         except ValueError as err:
-            raise OutdatedText(str(err))
+            raise TextMismatch(str(err))

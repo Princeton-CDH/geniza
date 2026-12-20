@@ -8,7 +8,7 @@ from django.core.management.base import CommandError
 
 from geniza.corpus.management.commands.ingest_english_ner_tags import (
     Command,
-    OutdatedText,
+    TextMismatch,
 )
 from geniza.corpus.models import Document, DocumentNER
 
@@ -86,7 +86,7 @@ def test_edited_description_aligned(tmp_path, doc):
 
     out = ingest(tmp_path, rows)
     assert "Updated 1 document(s)" in out
-    assert "0 failed (outdated text)" in out
+    assert "0 failed (text mismatch)" in out
     assert "1 of these had tags aligned with an edited description" in out
     doc = Document.objects.get(pk=doc.pk)
     # tags cover the same words in the current description
@@ -110,7 +110,7 @@ def test_edited_description_aligned(tmp_path, doc):
         ("Letter from Musa in Fustāṭ", "tag text differs in current description"),
     ],
 )
-def test_outdated_text(tmp_path, doc, description, message):
+def test_text_mismatch(tmp_path, doc, description, message):
     text = "Letter from Musa in Fustat"
     tags = tags_for(text, ("PER", "Musa"), ("LOC", "Fustat"))
     doc.description_en = description
@@ -118,9 +118,12 @@ def test_outdated_text(tmp_path, doc, description, message):
     DocumentNER.objects.create(document=doc, ner_tags=[])
     out = ingest(tmp_path, [(doc.pk, text, json.dumps(tags))])
     assert "Updated 0 document(s)" in out
-    assert "1 failed (outdated text)" in out
+    assert "1 failed (text mismatch)" in out
     assert "0 invalid" in out
-    assert f"Failed PGPID {doc.pk}: NER was run on outdated text; {message}" in out
+    assert (
+        f"Failed PGPID {doc.pk}: NER text doesn't match the current description; "
+        f"{message}" in out
+    )
     # reports the entity that couldn't be aligned
     assert "'Fustat'" in out
     # no tags ingested for the document; existing tags are left in place
@@ -130,10 +133,10 @@ def test_outdated_text(tmp_path, doc, description, message):
 
 def test_parse_tags():
     assert Command.parse_tags(json.dumps(TAGS), TEXT, TEXT) == TAGS
-    with pytest.raises(OutdatedText, match="not found"):
+    with pytest.raises(TextMismatch, match="not found"):
         Command.parse_tags(json.dumps(TAGS), "Letter", TEXT)
-    # outdated text is a kind of invalid input
-    assert issubclass(OutdatedText, ValueError)
+    # a text mismatch is a kind of invalid input
+    assert issubclass(TextMismatch, ValueError)
 
 
 @pytest.mark.parametrize(
