@@ -74,6 +74,27 @@ class TestDocumentDetailView:
             document.description
         ).words(20)
 
+    def test_marked_description(self, document, client, admin_client):
+        """should show NER-marked description only to logged-in users"""
+        document.description_en = "Letter from Ḥalfon"
+        document.ner_tags = [{"tag": "PER", "start": 12, "end": 18}]
+        document.save()
+        url = reverse("corpus:document", args=(document.id,))
+        # anonymous: plain description
+        response = client.get(url)
+        assert response.context["descriptions"][0]["content"] == document.description
+        assertNotContains(response, '<mark class="entity-per">')
+        # logged in: marked description
+        response = admin_client.get(url)
+        assertContains(response, '<mark class="entity-per">Ḥalfon</mark>', html=True)
+        # logged in, highlighting turned off via admin filter: plain description
+        admin_client.get(
+            reverse("admin:corpus_document_changelist"), {"highlight": "off"}
+        )
+        response = admin_client.get(url)
+        assert response.context["descriptions"][0]["content"] == document.description
+        assertNotContains(response, '<mark class="entity-per">')
+
     def test_get_queryset(self, db, client):
         # Ensure page works normally when not suppressed
         doc = Document.objects.create()
@@ -141,6 +162,19 @@ class TestDocumentDetailView:
             updated_doc_response["Last-Modified"] != other_doc_response["Last-Modified"]
         )
         assert init_last_modified == other_doc_response["Last-Modified"]
+
+    def test_last_modified_logged_in(self, admin_client, document):
+        """no last modified header for logged-in users, so session-dependent
+        content (e.g. highlighting toggle) is never served as 304"""
+        SolrClient().update.index([document.index_data()], commit=True)
+        response = admin_client.head(document.get_absolute_url())
+        assert "Last-Modified" not in response
+        # conditional request still gets a full response
+        response = admin_client.get(
+            document.get_absolute_url(),
+            HTTP_IF_MODIFIED_SINCE="Fri, 01 Jan 2100 00:00:00 GMT",
+        )
+        assert response.status_code == 200
 
     def test_placeholder_images(self, client, document):
         # mock digital_editions() to return mocked footnote with mocked content_html

@@ -2,6 +2,14 @@
 
 {% block object-tools-items %}
     <li>
+        {# toggle named entity highlighting on public document pages (stored in session); #}
+        {# label names the action: shows "off" while highlighting is on, and vice versa #}
+        <a href="{{ highlight_toggle_url }}" class="ner-toggle{% if highlight_entities_on %} ner-on{% endif %}"
+           title="Named entity highlighting is currently {% if highlight_entities_on %}on{% else %}off{% endif %}">
+            Named entities {% if highlight_entities_on %}off{% else %}on{% endif %}
+        </a>
+    </li>
+    <li>
         {# admin-only link to a filtered public doc search, with images and no transcriptions #}
         <a href="{% url 'corpus:document-search' %}?no_transcription=on&has_image=on" class="addlink needs-transcription">
             Documents needing transcription

@@ -12,6 +12,7 @@ from geniza.corpus.forms import (
     DocumentChoiceField,
     DocumentMergeForm,
     DocumentSearchForm,
+    EntityHighlightTextarea,
     FacetChoiceField,
     FacetChoiceSelectField,
     SelectWithCount,
@@ -400,3 +401,31 @@ class TestTagMergeForm:
             for record in mergeform.fields["primary_tag"].queryset
         )
         assert mergeform.fields["primary_tag"].queryset.first().item_count == 0
+
+
+class TestEntityHighlightTextarea:
+    def test_render(self):
+        widget = EntityHighlightTextarea(
+            attrs={"class": "mt"},
+            segments=[("Letter from ", None), ("Yosef & co", "PER")],
+        )
+        html = widget.render(
+            "description_en", "Letter from Yosef & co", attrs={"id": "id_desc"}
+        )
+        # textarea is the form field, with the original value
+        assert '<textarea name="description_en"' in html
+        assert 'class="mt"' in html
+        # editor: escaped text and highlights, no extra whitespace inside
+        assert (
+            '<div class="entity-editor" data-textarea="id_desc" role="textbox" '
+            'aria-multiline="true" hidden>Letter from '
+            '<mark class="entity-per">Yosef &amp; co</mark></div>'
+        ) in html
+
+    def test_segments_mismatch(self):
+        # e.g. redisplaying a form with errors: value differs from segments
+        widget = EntityHighlightTextarea(segments=[("Yosef", "PER")])
+        context = widget.get_context("description_en", "Edited", {})
+        assert context["widget"]["segments"] == [("Edited", None)]
+        context = widget.get_context("description_en", None, {})
+        assert context["widget"]["segments"] == []

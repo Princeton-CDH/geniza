@@ -147,6 +147,39 @@ class TestDocumentDetailTemplate:
         response = admin_client.get(document.get_absolute_url())
         assertContains(response, edit_url)
 
+    def test_highlight_toggle(self, client, admin_client, document, join):
+        """Entity highlighting toggle should appear only for admins, reflect
+        the current setting, and apply only to the current document"""
+        toggle_url = reverse("common:toggle-entity-highlighting")
+        response = client.get(document.get_absolute_url())
+        assertNotContains(response, toggle_url)
+        # on by default; submitting turns it off
+        response = admin_client.get(document.get_absolute_url())
+        assertContains(response, toggle_url)
+        assertContains(response, "Highlight entities")
+        assertContains(response, 'role="switch" aria-checked="true"')
+        assertContains(response, 'name="highlight" value="off"')
+        assertContains(response, 'name="document" value="%d"' % document.pk)
+        assertContains(response, 'name="page" value="document"')
+        assertNotContains(response, 'name="next"')
+        admin_client.post(
+            toggle_url,
+            {
+                "highlight": "off",
+                "document": document.pk,
+                "page": "document",
+            },
+        )
+        response = admin_client.get(document.get_absolute_url())
+        assertContains(response, 'role="switch" aria-checked="false"')
+        assertContains(response, 'name="highlight" value="on"')
+        # other documents are not affected
+        for frag in join.fragments.all():
+            frag.iiif_url = ""
+            frag.save()
+        response = admin_client.get(join.get_absolute_url())
+        assertContains(response, 'role="switch" aria-checked="true"')
+
     def test_shelfmarks(self, client, document, join, fragment, multifragment):
         # Ensure that shelfmarks are displayed on the page.
         response = client.get(document.get_absolute_url())
